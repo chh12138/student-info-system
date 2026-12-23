@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>本地全栈 · 学生信息管理</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>学生信息管理 <span class="badge">档案与成绩分离</span></h1>
+    <p>固定信息与考试成绩分开管理 · 字段与科目可自定义 · 两个入口可互相跳转</p>
+    <div class="header-tools">
+      <!-- 默认只看当前届别，历史届别收在低调入口里 -->
+      <div class="cohort-switch">
+        <span class="cohort-current">当前届别 <strong id="cohortLabel">—</strong></span>
+        <button type="button" id="historyCohortBtn" class="cohort-link" aria-expanded="false">切换届别 ▾</button>
+        <div id="cohortPopover" class="cohort-popover" hidden>
+          <div class="cohort-popover-title">切换届别 · 默认届别即新增学生自动填入的届</div>
+          <div id="cohortOptions" class="cohort-options"></div>
+          <div class="cohort-popover-foot">
+            <div class="cohort-add-row">
+              <input id="c_name" type="text" placeholder="新增届别，如 2027届">
+              <button type="button" id="cohortSaveBtn" class="cohort-add-btn">新增</button>
+            </div>
+            <label class="check-row"><input type="checkbox" id="c_setCurrent" checked> 新增后设为默认届别</label>
+          </div>
+        </div>
+      </div>
+      <button type="button" id="settingsBtn" class="btn settings-btn">⚙ 字段与科目设置</button>
+    </div>
+    <nav class="tabs">
+      <button type="button" class="tab active" data-view="profile" id="tabProfile">学生档案 · 固定信息</button>
+      <button type="button" class="tab" data-view="scores" id="tabScores">成绩查询 · 按考试</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 入口一：学生档案（只显示固定信息 + 自定义字段） -->
+    <section id="viewProfile" class="view">
+      <section class="toolbar">
+        <select id="profileClass" class="filter-select" title="按班级筛选"><option value="">全部班级</option></select>
+        <input id="profileSearch" type="text" placeholder="搜索姓名 / 座位号 / 家长电话">
+        <button id="profileSearchBtn" class="btn">搜索</button>
+        <button id="groupBtn" class="btn">按届班分组</button>
+        <button id="templateBtn" class="btn">下载学生模板</button>
+        <button id="importBtn" class="btn">导入学生</button>
+        <button id="exportProfileBtn" class="btn">导出档案</button>
+        <button id="clearCohortBtn" class="btn danger-outline" title="清空当前显示届别的全部学生档案与成绩">清空本届</button>
+        <button id="addBtn" class="btn primary">+ 新增学生</button>
+      </section>
+      <p class="tip">默认显示当前届别，可按班级筛选或按届班分组。学号不显示、无需手填，系统按「届别+班级+座位号」自动生成唯一标识；座位号留空时按班内自动递增。导入 Excel 时若出现未定义的列，可在预览里勾选自动建字段。</p>
+      <table>
+        <thead><tr id="profileHead"></tr></thead>
+        <tbody id="profileList"></tbody>
+      </table>
+      <p id="profileEmpty" class="empty" hidden>暂无学生档案，点「新增学生」试试</p>
+    </section>
+
+    <!-- 入口二：成绩查询（按考试切换，科目列动态生成） -->
+    <section id="viewScores" class="view" hidden>
+      <section class="exam-bar">
+        <label>当前考试
+          <select id="examSelect"><option value="">加载中…</option></select>
+        </label>
+        <button id="newExamBtn" class="btn">+ 新建考试</button>
+        <span class="exam-hint" id="examHint"></span>
+      </section>
+
+      <section class="toolbar">
+        <select id="scoreClass" class="filter-select" title="按班级筛选"><option value="">全部班级</option></select>
+        <label class="toolbar-label">排名依据
+          <select id="rankBySelect" class="filter-select" title="选择按总分或某科成绩排名"><option value="">不排名</option></select>
+        </label>
+        <select id="rankScopeSelect" class="filter-select" title="排名范围">
+          <option value="list">当前列表内排名</option>
+          <option value="class">按班级内排名</option>
+        </select>
+        <input id="scoreSearch" type="text" placeholder="搜索姓名 / 班级 / 座位号">
+        <button id="scoreSearchBtn" class="btn">搜索</button>
+        <button id="scoreTemplateBtn" class="btn">下载成绩模板</button>
+        <button id="scoreImportBtn" class="btn">批量录成绩</button>
+        <button id="exportBtn" class="btn">导出成绩</button>
+        <button id="aiBtn" class="btn ai-btn">AI 助手</button>
+      </section>
+      <p class="tip">默认显示当前届别，选择考试并按班级筛选，统计卡片会同步变化。批量录成绩按「届别+班级+座位号」匹配学生，也可在预览里勾选自动新建科目；总分按当前科目自动求和，可按总分或任意科目排名（同分并列）。</p>
+
+      <section class="stats" id="stats"></section>
+
+      <table>
+        <thead><tr id="scoreHead"></tr></thead>
+        <tbody id="list"></tbody>
+      </table>
+      <p id="empty" class="empty" hidden>暂无成绩，点「批量录成绩」试试</p>
+    </section>
+  </main>
+
+  <!-- 学生详情弹窗（固定信息全览，从成绩页「详情」进入） -->
+  <div id="detailModal" class="modal" hidden>
+    <div class="modal-box detail-box">
+      <h2 id="detailTitle">学生详情</h2>
+      <div id="detailInfo" class="detail-grid"></div>
+      <div class="actions">
+        <button type="button" id="detailHistoryBtn" class="btn">历史成绩</button>
+        <button type="button" id="detailEditBtn" class="btn">编辑档案</button>
+        <button type="button" id="detailCloseBtn" class="btn primary">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新增/编辑学生弹窗（内置字段 + 自定义字段） -->
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box">
+      <h2 id="modalTitle">新增学生</h2>
+      <form id="form">
+        <input type="hidden" id="f_id">
+        <input type="hidden" id="f_cohort">
+        <div class="cohort-auto">届别：<strong id="formCohortLabel">—</strong><span>（自动填写；学号由「届别+班级+座位号」自动生成，无需手填）</span></div>
+        <div class="grid">
+          <label>姓名 <input id="f_name" required></label>
+          <label>座位号 <input id="f_seat_no" placeholder="同班内唯一，留空自动分配"></label>
+          <label>性别 <input id="f_gender" placeholder="男/女"></label>
+          <label>年级 <input id="f_grade" list="gradeOptionsList" placeholder="可选择或自行输入"></label>
+          <label>班级 <input id="f_class_name" placeholder="1班" required></label>
+          <label>家长姓名 <input id="f_parent_name"></label>
+          <label>关系 <input id="f_relation" placeholder="父亲/母亲"></label>
+          <label>家长电话 <input id="f_parent_phone"></label>
+          <label>住址 <input id="f_address"></label>
+        </div>
+        <datalist id="gradeOptionsList"></datalist>
+        <div id="customFields" class="grid custom-fields"></div>
+        <label>备注 <textarea id="f_notes" rows="2"></textarea></label>
+        <div class="actions">
+          <button type="button" id="cancelBtn" class="btn">取消</button>
+          <button type="submit" class="btn primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 成绩录入弹窗（科目动态生成） -->
+  <div id="scoreModal" class="modal" hidden>
+    <div class="modal-box score-box">
+      <h2 id="scoreModalTitle">录入成绩</h2>
+      <p class="score-hint" id="scoreHint"></p>
+      <div id="scoreFields" class="grid"></div>
+      <div class="actions">
+        <button type="button" id="scoreCancelBtn" class="btn">取消</button>
+        <button type="button" id="scoreSaveBtn" class="btn primary">保存成绩</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 考试历史弹窗 -->
+  <div id="historyModal" class="modal" hidden>
+    <div class="modal-box import-box">
+      <h2 id="historyTitle">考试历史</h2>
+      <div class="preview-wrap">
+        <table class="preview-table">
+          <thead id="historyHead"></thead>
+          <tbody id="historyList"></tbody>
+        </table>
+      </div>
+      <div class="actions">
+        <button type="button" id="historyCloseBtn" class="btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新建考试弹窗 -->
+  <div id="examModal" class="modal" hidden>
+    <div class="modal-box score-box">
+      <h2>新建考试</h2>
+      <div class="grid">
+        <label>考试名称 <input id="e_name" placeholder="如：2026期中考试"></label>
+        <label>考试日期 <input id="e_date" type="date"></label>
+      </div>
+      <div class="actions">
+        <button type="button" id="examCancelBtn" class="btn">取消</button>
+        <button type="button" id="examSaveBtn" class="btn primary">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI 表头智能映射确认弹窗 -->
+  <div id="mappingModal" class="modal" hidden>
+    <div class="modal-box import-box">
+      <h2>AI 表头智能映射</h2>
+      <p id="mappingSummary" class="import-summary"></p>
+      <div class="preview-wrap">
+        <table class="preview-table">
+          <thead><tr><th>表格原列名</th><th>映射到系统</th><th>处理方式</th><th>说明</th></tr></thead>
+          <tbody id="mappingList"></tbody>
+        </table>
+      </div>
+      <p class="mapping-tip">这些只是建议，应用后还会进入导入预览；「学号」由系统按「届别+班级+座位号」自动生成，不会被映射。</p>
+      <div class="actions">
+        <button type="button" id="mappingSkipBtn" class="btn">跳过映射，按原名导入</button>
+        <button type="button" id="mappingApplyBtn" class="btn primary">应用映射并继续</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通用导入预览弹窗 -->
+  <div id="importModal" class="modal" hidden>
+    <div class="modal-box import-box">
+      <h2 id="importTitle">导入预览</h2>
+      <p id="importSummary" class="import-summary"></p>
+      <div id="importAlert" class="import-alert" hidden>
+        <strong id="importAlertTitle">导入前检查发现问题</strong>
+        <p id="importAlertText"></p>
+        <button type="button" id="goImportStudentsBtn" class="btn small" hidden>去导入学生档案</button>
+        <button type="button" id="useScoreStudentsBtn" class="btn small primary" hidden>用这份表格导入学生档案</button>
+      </div>
+      <div id="autoCreateBox" class="auto-create-box" hidden>
+        <div class="auto-create-head">
+          <strong id="autoCreateTitle">表格里有尚未定义的列，可勾选后自动创建</strong>
+          <span id="autoCreateHint" class="auto-create-hint">默认按文本导入，避免学号/电话被误判</span>
+        </div>
+        <div id="autoCreateList" class="auto-create-list"></div>
+      </div>
+      <div class="preview-wrap">
+        <table class="preview-table">
+          <thead><tr id="previewHead"></tr></thead>
+          <tbody id="previewList"></tbody>
+        </table>
+      </div>
+      <div class="actions">
+        <button type="button" id="importCancelBtn" class="btn">取消</button>
+        <button type="button" id="importConfirmBtn" class="btn primary">确认导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 用成绩表里的学生信息快速建档确认弹窗 -->
+  <div id="studentFromScoreModal" class="modal" hidden>
+    <div class="modal-box confirm-box">
+      <h2>用成绩表快速创建学生档案</h2>
+      <p id="sfsDesc" class="clear-desc"></p>
+      <p class="clear-warning">只导入「姓名、届别、班级、座位号」四项，学号由系统按「届别+班级+座位号」自动生成；家长、住址等信息可稍后补充。已存在的同班座位号会被跳过，不会覆盖已有档案。</p>
+      <div class="actions">
+        <button type="button" id="sfsCancelBtn" class="btn">先不导入</button>
+        <button type="button" id="sfsConfirmBtn" class="btn primary">确认导入学生档案</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导入结果反馈弹窗（失败时列出原因与修改建议） -->
+  <div id="resultModal" class="modal" hidden>
+    <div class="modal-box import-box">
+      <h2 id="resultTitle">导入结果</h2>
+      <p id="resultSummary" class="import-summary"></p>
+      <div id="resultGuidance" class="result-guidance" hidden></div>
+      <div class="preview-wrap">
+        <table class="preview-table">
+          <thead><tr><th>行号</th><th>失败原因</th><th>怎么改</th></tr></thead>
+          <tbody id="resultDetails"></tbody>
+        </table>
+      </div>
+      <div class="actions">
+        <button type="button" id="resultCloseBtn" class="btn primary">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 清空当前届别二次确认弹窗 -->
+  <div id="clearModal" class="modal" hidden>
+    <div class="modal-box confirm-box">
+      <h2 id="clearTitle">清空届别数据</h2>
+      <p id="clearDesc" class="clear-desc"></p>
+      <p class="clear-warning">此操作会删除该届全部数据，建议先点「导出档案」「导出成绩」备份；执行前系统也会自动备份数据库到 data 目录。届别本身与考试场次会保留。</p>
+      <label class="check-row"><input type="checkbox" id="clearAck"> 我已确认要清空该届别的全部数据</label>
+      <div class="actions">
+        <button type="button" id="clearCancelBtn" class="btn">取消</button>
+        <button type="button" id="clearConfirmBtn" class="btn danger-btn" disabled>确认清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 字段与科目设置弹窗 -->
+  <div id="settingsModal" class="modal" hidden>
+    <div class="modal-box settings-box">
+      <h2>字段与科目设置</h2>
+      <nav class="settings-tabs">
+        <button type="button" class="settings-tab active" data-st="fields">学生档案字段</button>
+        <button type="button" class="settings-tab" data-st="subjects">考试科目</button>
+        <button type="button" class="settings-tab" data-st="grades">年级选项</button>
+      </nav>
+      <section id="setFields" class="settings-pane">
+        <p class="tip">内置字段固定保留；新增的自定义字段会立即出现在档案表格、表单、详情弹窗和 Excel 导入导出中。</p>
+        <div id="fieldList" class="setting-list"></div>
+        <div class="setting-add">
+          <input id="nf_label" placeholder="字段名称，如：民族">
+          <select id="nf_type">
+            <option value="text">文本</option>
+            <option value="number">数字</option>
+            <option value="date">日期</option>
+            <option value="select">下拉选项</option>
+          </select>
+          <input id="nf_options" placeholder="下拉选项，用逗号分隔" hidden>
+          <label class="check-row"><input type="checkbox" id="nf_required"> 必填</label>
+          <button type="button" id="fieldAddBtn" class="btn primary">+ 添加字段</button>
+          <button type="button" id="fieldCancelEditBtn" class="btn" hidden>取消编辑</button>
+        </div>
+      </section>
+      <section id="setSubjects" class="settings-pane" hidden>
+        <p class="tip">科目可自由增删、改名和排序；成绩按科目单独保存，总分、排名、统计和 Excel 会自动跟随。</p>
+        <div id="subjectList" class="setting-list"></div>
+        <div class="setting-add">
+          <input id="ns_name" placeholder="科目名称，如：物理">
+          <button type="button" id="subjectAddBtn" class="btn primary">+ 添加科目</button>
+          <button type="button" id="subjectCancelEditBtn" class="btn" hidden>取消编辑</button>
+        </div>
+      </section>
+      <section id="setGrades" class="settings-pane" hidden>
+        <p class="tip">新增/编辑学生时「年级」输入框会提供这些建议选项，仍可手动输入其他内容。一行一个选项。</p>
+        <textarea id="gradeOptionsInput" rows="7" placeholder="一年级&#10;二年级&#10;三年级"></textarea>
+        <div class="actions"><button type="button" id="gradeSaveBtn" class="btn primary">保存年级选项</button></div>
+      </section>
+      <div class="actions"><button type="button" id="settingsCloseBtn" class="btn">关闭</button></div>
+    </div>
+  </div>
+
+  <!-- AI 助手弹窗（模型由后端代理调用，密钥不进前端） -->
+  <div id="aiModal" class="modal" hidden>
+    <div class="modal-box ai-box">
+      <h2>AI 成绩助手</h2>
+      <p id="aiStatus" class="tip"></p>
+      <div id="aiLog" class="ai-log"></div>
+      <label class="ai-ask">提问
+        <textarea id="aiQuestion" rows="2" placeholder="例如：802 班语文前 5 名是谁？哪些同学的总分低于班级平均？"></textarea>
+      </label>
+      <div class="actions">
+        <button type="button" id="aiClearBtn" class="btn">清空对话</button>
+        <button type="button" id="aiCloseBtn" class="btn">关闭</button>
+        <button type="button" id="aiSendBtn" class="btn primary">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <input id="fileInput" type="file" accept=".xlsx,.xls" hidden>
+  <!-- 全局加载遮罩：解析表格、等待 AI 识别表头等耗时操作时提示，避免用户以为没反应 -->
+  <div id="loadingMask" class="loading-mask" hidden>
+    <div class="loading-box" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <div class="loading-text" id="loadingText">正在处理…</div>
+      <div class="loading-sub" id="loadingSub" hidden></div>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="vendor/xlsx.full.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
