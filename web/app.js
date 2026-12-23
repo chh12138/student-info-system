@@ -3,6 +3,17 @@
 // 所有数据操作都通过 fetch 调后端接口
 
 const $ = id => document.getElementById(id);
+// 前后端分开部署：index.html 里可通过 window.__API_BASE__ 指定后端地址；留空为同源。
+// 本地若用独立静态服务器打开 web/（端口不是 3000），默认连本机 3000 端口的后端。
+const API_BASE = (() => {
+  const configured = String(window.__API_BASE__ || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
+  if (location.protocol === 'file:' || (isLocal && location.port && location.port !== '3000')) {
+    return 'http://localhost:3000';
+  }
+  return '';
+})();
 const API = '/api/students';
 const BUILTIN_PROFILE_HEADS = ['届别', '座位号', '姓名', '性别', '年级班级', '家长姓名', '关系', '家长电话', '住址'];
 const STUDENT_HEADERS = ['姓名', '性别', '年级', '班级', '座位号', '住址', '家长姓名', '关系', '家长电话', '备注'];
@@ -69,7 +80,7 @@ let editingSubjectId = null;
 
 // 统一请求封装
 async function request(url, options = {}) {
-  const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const res = await fetch(API_BASE + url, { headers: { 'Content-Type': 'application/json' }, ...options });
   const result = await res.json();
   if (!res.ok || !result.ok) throw new Error(result.error || '请求失败');
   return result;

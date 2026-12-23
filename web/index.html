@@ -348,6 +348,11 @@
     </div>
   </div>
   <div id="toast" class="toast" hidden></div>
+  <script>
+    // 前后端分开部署时：在这里填写后端 API 地址（如 https://api.example.com）；留空表示与页面同源。
+    // 本地用 start.bat 启动时后端同时托管本页面，留空即可；若用其他静态服务器单独打开 web/，会自动连本机 3000 端口。
+    window.__API_BASE__ = '';
+  </script>
   <script src="vendor/xlsx.full.min.js"></script>
   <script src="app.js"></script>
 </body>

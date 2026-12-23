@@ -1,6 +1,6 @@
 @echo off
 title Student Info System - Local Server
-cd /d "%~dp0"
+cd /d "%~dp0server"
 
 where node >nul 2>nul
 if errorlevel 1 (

@@ -1,7 +1,7 @@
 {
-  "name": "local-fullstack",
+  "name": "student-info-system-server",
   "version": "1.0.0",
-  "description": "",
+  "description": "学生信息管理系统后端（Express + SQLite + AI 助手）",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

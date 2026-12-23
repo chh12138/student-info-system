@@ -11,11 +11,26 @@ const { CURRENT_COHORT } = require('./config');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// 前后端分离：前端在 ../web，可单独部署到任意静态服务器 / 对象存储
+// 跨域访问时放行（本地开发默认允许所有来源，线上可用环境变量 CORS_ORIGIN 收紧）
+const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', CORS_ORIGIN);
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
 app.use(express.json());
-// 禁用静态资源缓存，避免改完 HTML/CSS/JS 后浏览器还显示旧界面
-app.use(express.static(path.join(__dirname, 'public'), {
-  setHeaders: res => res.setHeader('Cache-Control', 'no-store')
-}));
+// 本地开发仍由后端顺手托管前端页面（start.bat 打开 http://localhost:3000 即可用）；
+// 若前端已独立部署，可设环境变量 SERVE_WEB=0 关闭这里的静态托管
+if (process.env.SERVE_WEB !== '0') {
+  // 禁用静态资源缓存，避免改完 HTML/CSS/JS 后浏览器还显示旧界面
+  app.use(express.static(path.join(__dirname, '..', 'web'), {
+    setHeaders: res => res.setHeader('Cache-Control', 'no-store')
+  }));
+}
 
 // 内置学生字段（每个学校都有的基础列，不可删除）
 // student_no 由系统按「届别 + 班级 + 座位号」自动生成，前端不展示
@@ -1099,5 +1114,6 @@ app.post('/api/ai/map-headers/save', (req, res) => {
 // ---------- 启动 ----------
 app.listen(PORT, () => {
   console.log(`本地全栈服务已启动：http://localhost:${PORT}`);
+  console.log(`前端页面目录：${path.join(__dirname, '..', 'web')}（SERVE_WEB=0 可关闭托管）`);
   console.log(`数据库文件：${path.join(__dirname, 'data', 'students.db')}`);
 });

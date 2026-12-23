@@ -7,8 +7,8 @@ node_modules/
 .env.*.local
 
 # 数据库与备份（本地数据，不进仓库；保留目录占位文件）
-data/*
-!data/.gitkeep
+server/data/*
+!server/data/.gitkeep
 
 # 日志与系统文件
 *.log
