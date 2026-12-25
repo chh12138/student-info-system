@@ -120,8 +120,6 @@ td.total { font-weight: 600; color: #1d4ed8; }
 td.rank { font-weight: 700; color: #b45309; }
 .toolbar-label { flex-direction: row; align-items: center; gap: 6px; white-space: nowrap; }
 .toolbar-label select { width: auto; }
-.ai-btn { border-color: #c7d2fe; background: #eef2ff; color: #4338ca; }
-.ai-btn:hover { background: #e0e7ff; }
 .ai-box { width: 620px; }
 .ai-log {
   height: 300px; overflow-y: auto; border: 1px solid #e5e7eb; border-radius: 8px;
@@ -199,6 +197,9 @@ td.rank { font-weight: 700; color: #b45309; }
 }
 .tab:hover { background: #f3f4f6; }
 .tab.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+/* AI 助手与前两个标签同层级同尺寸，用靛蓝底色区分 */
+.tab-ai { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; font-weight: 600; }
+.tab-ai:hover { background: #e0e7ff; }
 .view[hidden] { display: none; }
 .ops button.detail { color: #0d9488; }
 .detail-box { width: 620px; }
