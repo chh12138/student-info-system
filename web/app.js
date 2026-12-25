@@ -80,8 +80,15 @@ let editingSubjectId = null;
 
 // 统一请求封装
 async function request(url, options = {}) {
-  const res = await fetch(API_BASE + url, { headers: { 'Content-Type': 'application/json' }, ...options });
-  const result = await res.json();
+  const res = await fetch(API_BASE + url, {
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    ...options
+  });
+  const result = await res.json().catch(() => ({ ok: false }));
+  if (res.status === 401 && !url.startsWith('/api/auth/')) {
+    showLogin(false, '登录已失效，请重新登录');
+  }
   if (!res.ok || !result.ok) throw new Error(result.error || '请求失败');
   return result;
 }
@@ -1629,6 +1636,95 @@ $('aiQuestion').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAiQuestion(); }
 });
 
+// ============ 登录鉴权 ============
+let authSetupMode = false;
+
+function showLogin(isSetup, message) {
+  authSetupMode = !!isSetup;
+  $('loginOverlay').hidden = false;
+  $('loginTitle').textContent = isSetup ? '首次使用 · 设置管理员' : '登录';
+  $('loginDesc').textContent = isSetup
+    ? '当前还没有老师账号，请设置用户名和密码，之后即可登录管理'
+    : '登录后即可管理学生档案与成绩';
+  $('loginConfirmWrap').hidden = !isSetup;
+  $('loginSubmitBtn').textContent = isSetup ? '创建并进入' : '登录';
+  $('loginFoot').textContent = isSetup
+    ? '账号密码只保存在本机数据库，密码经加盐哈希处理'
+    : '学生成绩管理系统 · 老师端';
+  const err = $('loginError');
+  err.textContent = message || '';
+  err.hidden = !message;
+  if (!message) $('loginForm').reset();
+  $('loginUsername').focus();
+}
+
+function showLoggedIn(user) {
+  $('loginOverlay').hidden = true;
+  $('currentUser').textContent = (user && (user.display_name || user.username)) || '';
+  $('currentUser').hidden = false;
+  $('changePwdBtn').hidden = false;
+  $('logoutBtn').hidden = false;
+}
+
+$('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const username = $('loginUsername').value.trim();
+  const password = $('loginPassword').value;
+  const confirm = $('loginConfirm').value;
+  const err = $('loginError');
+  err.hidden = true;
+  if (authSetupMode && password !== confirm) {
+    err.textContent = '两次输入的密码不一致'; err.hidden = false; return;
+  }
+  const btn = $('loginSubmitBtn');
+  btn.disabled = true; btn.textContent = '处理中…';
+  try {
+    const url = authSetupMode ? '/api/auth/setup' : '/api/auth/login';
+    const body = authSetupMode
+      ? { username, password, display_name: username }
+      : { username, password };
+    const res = await request(url, { method: 'POST', body: JSON.stringify(body) });
+    showLoggedIn(res.data.user);
+    await init();
+  } catch (ex) {
+    err.textContent = ex.message; err.hidden = false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = authSetupMode ? '创建并进入' : '登录';
+  }
+});
+
+$('logoutBtn').addEventListener('click', async () => {
+  try { await request('/api/auth/logout', { method: 'POST' }); } catch {}
+  $('currentUser').hidden = true;
+  $('changePwdBtn').hidden = true;
+  $('logoutBtn').hidden = true;
+  $('aiLog').innerHTML = '';
+  showLogin(false);
+});
+
+$('changePwdBtn').addEventListener('click', () => {
+  $('pwdOld').value = ''; $('pwdNew').value = ''; $('pwdConfirm').value = '';
+  $('pwdError').hidden = true;
+  $('pwdModal').hidden = false;
+});
+$('pwdCancelBtn').addEventListener('click', () => { $('pwdModal').hidden = true; });
+$('pwdSaveBtn').addEventListener('click', async () => {
+  const old_password = $('pwdOld').value;
+  const new_password = $('pwdNew').value;
+  const err = $('pwdError');
+  err.hidden = true;
+  if (new_password.length < 6) { err.textContent = '新密码至少 6 位'; err.hidden = false; return; }
+  if (new_password !== $('pwdConfirm').value) { err.textContent = '两次输入的新密码不一致'; err.hidden = false; return; }
+  try {
+    await request('/api/auth/password', {
+      method: 'POST', body: JSON.stringify({ old_password, new_password })
+    });
+    $('pwdModal').hidden = true;
+    toast('密码已修改');
+  } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+});
+
 // ============ 初始化 ============
 async function init() {
   await loadSettings();   // 先拿字段/科目配置，再渲染表头与表单
@@ -1636,4 +1732,17 @@ async function init() {
   await loadExams();
   await loadProfileList();
 }
-init();
+
+async function authInit() {
+  try {
+    const res = await request('/api/auth/status');
+    const st = res.data || res;
+    if (st.logged_in) { showLoggedIn(st.user); await init(); }
+    else showLogin(st.needs_setup);
+  } catch (e) {
+    $('loginOverlay').hidden = false;
+    $('loginError').textContent = '无法连接服务：' + e.message;
+    $('loginError').hidden = false;
+  }
+}
+authInit();

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const db = require('./db');
 const ai = require('./ai');
+const auth = require('./auth');
 const { CURRENT_COHORT } = require('./config');
 
 const app = express();
@@ -13,11 +14,15 @@ const PORT = process.env.PORT || 3000;
 
 // 前后端分离：前端在 ../web，可单独部署到任意静态服务器 / 对象存储
 // 跨域访问时放行（本地开发默认允许所有来源，线上可用环境变量 CORS_ORIGIN 收紧）
+// 带 Cookie 的跨域请求不能写 Allow-Origin: *，需回显具体 Origin 并允许凭据
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', CORS_ORIGIN);
+  const origin = req.headers.origin;
+  const allowOrigin = CORS_ORIGIN === '*' && origin ? origin : CORS_ORIGIN;
+  if (allowOrigin) res.setHeader('Access-Control-Allow-Origin', allowOrigin);
+  if (allowOrigin && allowOrigin !== '*') res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
@@ -31,6 +36,70 @@ if (process.env.SERVE_WEB !== '0') {
     setHeaders: res => res.setHeader('Cache-Control', 'no-store')
   }));
 }
+
+// ---------- 登录鉴权：公开接口（须在全局 requireAuth 之前） ----------
+app.get('/api/auth/status', (req, res) => {
+  const user = auth.getSessionUser(auth.getTokenFromReq(req));
+  res.json({ ok: true, data: {
+    needs_setup: auth.userCount() === 0,
+    logged_in: !!user,
+    user
+  }});
+});
+
+app.post('/api/auth/setup', (req, res) => {
+  if (auth.userCount() > 0) return res.status(403).json({ ok: false, error: '管理员已存在，请直接登录' });
+  const username = String(req.body && req.body.username || '').trim();
+  const password = String(req.body && req.body.password || '');
+  const displayName = String(req.body && req.body.display_name || '').trim();
+  if (username.length < 2 || username.length > 30) return res.status(400).json({ ok: false, error: '用户名需 2～30 个字符' });
+  if (password.length < 6) return res.status(400).json({ ok: false, error: '密码至少 6 位' });
+  const user = auth.createUser(username, password, displayName);
+  auth.setSessionCookie(res, auth.createSession(user.id));
+  res.json({ ok: true, data: { user } });
+});
+
+const DUMMY_PASSWORD_HASH = auth.hashPassword('dummy-password-for-timing');
+app.post('/api/auth/login', (req, res) => {
+  const username = String(req.body && req.body.username || '').trim();
+  const password = String(req.body && req.body.password || '');
+  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  // 用户不存在时也做一次同等开销的哈希校验，避免响应时间泄露账号是否存在
+  if (!row) {
+    auth.verifyPassword(password, DUMMY_PASSWORD_HASH);
+    return res.status(401).json({ ok: false, error: '用户名或密码错误' });
+  }
+  if (!auth.verifyPassword(password, row.password_hash)) {
+    return res.status(401).json({ ok: false, error: '用户名或密码错误' });
+  }
+  auth.setSessionCookie(res, auth.createSession(row.id));
+  res.json({ ok: true, data: { user: { id: row.id, username: row.username, display_name: row.display_name } } });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  auth.deleteSession(auth.getTokenFromReq(req));
+  auth.clearSessionCookie(res);
+  res.json({ ok: true, data: { logged_out: true } });
+});
+
+app.post('/api/auth/password', auth.requireAuth, (req, res) => {
+  const oldPassword = String(req.body && req.body.old_password || '');
+  const newPassword = String(req.body && req.body.new_password || '');
+  if (newPassword.length < 6) return res.status(400).json({ ok: false, error: '新密码至少 6 位' });
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!row || !auth.verifyPassword(oldPassword, row.password_hash)) {
+    return res.status(400).json({ ok: false, error: '原密码不正确' });
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(auth.hashPassword(newPassword), req.user.id);
+  // 改密后让其它已登录会话失效，只保留当前会话
+  const currentToken = auth.getTokenFromReq(req);
+  const currentHash = require('node:crypto').createHash('sha256').update(String(currentToken)).digest('hex');
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(req.user.id, currentHash);
+  res.json({ ok: true, data: { changed: true } });
+});
+
+// 除上面的登录接口外，所有 /api/* 均需登录
+app.use('/api', auth.requireAuth);
 
 // 内置学生字段（每个学校都有的基础列，不可删除）
 // student_no 由系统按「届别 + 班级 + 座位号」自动生成，前端不展示

@@ -82,6 +82,25 @@ CREATE TABLE IF NOT EXISTS exams (
   UNIQUE (name, exam_date)
 );
 
+-- 老师账号表：密码用 scrypt 加盐哈希，绝不存明文
+CREATE TABLE IF NOT EXISTS users (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  username     TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 登录会话表：Cookie 里存随机 token，库里只存它的 SHA-256 哈希
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
 -- 索引：按考试/学生查成绩、按届班筛学生都会用到
 CREATE INDEX IF NOT EXISTS idx_score_values_exam ON score_values(exam_id);
 CREATE INDEX IF NOT EXISTS idx_score_values_student ON score_values(student_id);
