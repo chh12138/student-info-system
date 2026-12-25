@@ -37,33 +37,43 @@ if (process.env.SERVE_WEB !== '0') {
   }));
 }
 
+// ---------- 云托管健康检查（公开，不查业务数据） ----------
+app.get('/api/health', async (req, res) => {
+  try {
+    await db.get('SELECT 1');
+    res.json({ ok: true, driver: db.driver, time: new Date().toISOString() });
+  } catch (e) {
+    res.status(503).json({ ok: false, error: e.message });
+  }
+});
+
 // ---------- 登录鉴权：公开接口（须在全局 requireAuth 之前） ----------
-app.get('/api/auth/status', (req, res) => {
-  const user = auth.getSessionUser(auth.getTokenFromReq(req));
+app.get('/api/auth/status', async (req, res) => {
+  const user = await auth.getSessionUser(auth.getTokenFromReq(req));
   res.json({ ok: true, data: {
-    needs_setup: auth.userCount() === 0,
+    needs_setup: (await auth.userCount()) === 0,
     logged_in: !!user,
     user
   }});
 });
 
-app.post('/api/auth/setup', (req, res) => {
-  if (auth.userCount() > 0) return res.status(403).json({ ok: false, error: '管理员已存在，请直接登录' });
+app.post('/api/auth/setup', async (req, res) => {
+  if (await auth.userCount() > 0) return res.status(403).json({ ok: false, error: '管理员已存在，请直接登录' });
   const username = String(req.body && req.body.username || '').trim();
   const password = String(req.body && req.body.password || '');
   const displayName = String(req.body && req.body.display_name || '').trim();
   if (username.length < 2 || username.length > 30) return res.status(400).json({ ok: false, error: '用户名需 2～30 个字符' });
   if (password.length < 6) return res.status(400).json({ ok: false, error: '密码至少 6 位' });
-  const user = auth.createUser(username, password, displayName);
-  auth.setSessionCookie(res, auth.createSession(user.id));
+  const user = await auth.createUser(username, password, displayName);
+  auth.setSessionCookie(res, await auth.createSession(user.id));
   res.json({ ok: true, data: { user } });
 });
 
 const DUMMY_PASSWORD_HASH = auth.hashPassword('dummy-password-for-timing');
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const username = String(req.body && req.body.username || '').trim();
   const password = String(req.body && req.body.password || '');
-  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  const row = await db.get('SELECT * FROM users WHERE username = ?', [username]);
   // 用户不存在时也做一次同等开销的哈希校验，避免响应时间泄露账号是否存在
   if (!row) {
     auth.verifyPassword(password, DUMMY_PASSWORD_HASH);
@@ -72,29 +82,29 @@ app.post('/api/auth/login', (req, res) => {
   if (!auth.verifyPassword(password, row.password_hash)) {
     return res.status(401).json({ ok: false, error: '用户名或密码错误' });
   }
-  auth.setSessionCookie(res, auth.createSession(row.id));
+  auth.setSessionCookie(res, await auth.createSession(row.id));
   res.json({ ok: true, data: { user: { id: row.id, username: row.username, display_name: row.display_name } } });
 });
 
-app.post('/api/auth/logout', (req, res) => {
-  auth.deleteSession(auth.getTokenFromReq(req));
+app.post('/api/auth/logout', async (req, res) => {
+  await auth.deleteSession(auth.getTokenFromReq(req));
   auth.clearSessionCookie(res);
   res.json({ ok: true, data: { logged_out: true } });
 });
 
-app.post('/api/auth/password', auth.requireAuth, (req, res) => {
+app.post('/api/auth/password', auth.requireAuth, async (req, res) => {
   const oldPassword = String(req.body && req.body.old_password || '');
   const newPassword = String(req.body && req.body.new_password || '');
   if (newPassword.length < 6) return res.status(400).json({ ok: false, error: '新密码至少 6 位' });
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const row = await db.get('SELECT * FROM users WHERE id = ?', [req.user.id]);
   if (!row || !auth.verifyPassword(oldPassword, row.password_hash)) {
     return res.status(400).json({ ok: false, error: '原密码不正确' });
   }
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(auth.hashPassword(newPassword), req.user.id);
+  await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [auth.hashPassword(newPassword), req.user.id]);
   // 改密后让其它已登录会话失效，只保留当前会话
   const currentToken = auth.getTokenFromReq(req);
   const currentHash = require('node:crypto').createHash('sha256').update(String(currentToken)).digest('hex');
-  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(req.user.id, currentHash);
+  await db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?', [req.user.id, currentHash]);
   res.json({ ok: true, data: { changed: true } });
 });
 
@@ -141,22 +151,22 @@ function isIgnoredHeader(h) {
 }
 
 // ---------- 配置读取 ----------
-function getFields() {
-  return db.prepare('SELECT * FROM field_defs ORDER BY sort_order, id').all().map(f => ({
+async function getFields() {
+  return (await db.all('SELECT * FROM field_defs ORDER BY sort_order, id')).map(f => ({
     ...f,
     options: f.options ? JSON.parse(f.options) : [],
     required: !!f.required
   }));
 }
-function getSubjects() {
-  return db.prepare('SELECT * FROM subject_defs ORDER BY sort_order, id').all();
+async function getSubjects() {
+  return db.all('SELECT * FROM subject_defs ORDER BY sort_order, id');
 }
-function getGradeOptions() {
-  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'grade_options'").get();
+async function getGradeOptions() {
+  const row = await db.get("SELECT value FROM app_settings WHERE key = 'grade_options'");
   try { return row ? JSON.parse(row.value) : []; } catch { return []; }
 }
-function getCurrentCohort() {
-  const row = db.prepare('SELECT name FROM cohorts WHERE is_current = 1 LIMIT 1').get();
+async function getCurrentCohort() {
+  const row = await db.get('SELECT name FROM cohorts WHERE is_current = 1 LIMIT 1');
   return row ? row.name : CURRENT_COHORT;
 }
 function safeJson(str) {
@@ -175,11 +185,11 @@ function makeStudentNo(cohort, className, seatNo) {
   return `${cleanCode(cohort)}${cleanCode(className)}${cleanCode(seatNo)}`;
 }
 // 座位号留空时，按同届同班已有最大座位号 +1 自动分配（两位补零）
-function nextSeatNo(cohort, className) {
-  const rows = db.prepare(`
+async function nextSeatNo(cohort, className) {
+  const rows = await db.all(`
     SELECT seat_no FROM students
     WHERE TRIM(COALESCE(cohort, '')) = ? AND TRIM(COALESCE(class_name, '')) = ?
-  `).all(cleanCode(cohort), cleanCode(className));
+  `, [cleanCode(cohort), cleanCode(className)]);
   let max = 0;
   for (const r of rows) {
     const n = Number.parseInt(String(r.seat_no || '').trim(), 10);
@@ -188,11 +198,11 @@ function nextSeatNo(cohort, className) {
   return String(max + 1).padStart(2, '0');
 }
 // 检查同届同班座位号是否已被占用（编辑时排除自己）
-function seatConflictId(cohort, className, seatNo, excludeId = null) {
+async function seatConflictId(cohort, className, seatNo, excludeId = null) {
   const no = makeStudentNo(cohort, className, seatNo);
   const row = excludeId
-    ? db.prepare('SELECT id FROM students WHERE student_no = ? AND id <> ?').get(no, excludeId)
-    : db.prepare('SELECT id FROM students WHERE student_no = ?').get(no);
+    ? await db.get('SELECT id FROM students WHERE student_no = ? AND id <> ?', [no, excludeId])
+    : await db.get('SELECT id FROM students WHERE student_no = ?', [no]);
   return row ? row.id : null;
 }
 // 把 students 行 + extra JSON 合并成前端对象
@@ -233,17 +243,16 @@ function addScopeFilters(conditions, params, query, alias = 's') {
     params.push(className);
   }
 }
-function latestExamId() {
-  const row = db.prepare('SELECT id FROM exams ORDER BY exam_date DESC, id DESC LIMIT 1').get();
+async function latestExamId() {
+  const row = await db.get('SELECT id FROM exams ORDER BY exam_date DESC, id DESC LIMIT 1');
   return row ? row.id : 0;
 }
 
 // 按考试把 score_values 透视为 { student_id: { 科目名: 分数 } }，并算总分
-function buildScorePivot(examId, subjects) {
+async function buildScorePivot(examId, subjects) {
   const nameById = new Map(subjects.map(s => [s.id, s.name]));
   const byStudent = new Map();
-  const rows = db.prepare('SELECT student_id, subject_id, value FROM score_values WHERE exam_id = ?')
-    .all(examId);
+  const rows = await db.all('SELECT student_id, subject_id, value FROM score_values WHERE exam_id = ?', [examId]);
   for (const r of rows) {
     const name = nameById.get(r.subject_id);
     if (!name) continue;
@@ -299,29 +308,29 @@ function cmpValues(a, b) {
 
 // ==================== 配置接口（自定义字段 / 科目 / 年级） ====================
 
-app.get('/api/settings', (req, res) => {
+app.get('/api/settings', async (req, res) => {
   res.json({
     ok: true,
     data: {
-      fields: getFields(),
-      subjects: getSubjects(),
-      gradeOptions: getGradeOptions(),
+      fields: await getFields(),
+      subjects: await getSubjects(),
+      gradeOptions: await getGradeOptions(),
       builtinFields: STUDENT_FIELDS
     }
   });
 });
 
-app.put('/api/settings/grades', (req, res) => {
+app.put('/api/settings/grades', async (req, res) => {
   const options = Array.isArray(req.body && req.body.options)
     ? req.body.options.map(x => String(x).trim()).filter(Boolean)
     : [];
-  db.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('grade_options', ?)")
-    .run(JSON.stringify([...new Set(options)]));
-  res.json({ ok: true, data: getGradeOptions() });
+  await db.run("INSERT INTO app_settings (key, value) VALUES ('grade_options', ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    [JSON.stringify([...new Set(options)])]);
+  res.json({ ok: true, data: await getGradeOptions() });
 });
 
 // ---------- 自定义学生档案字段 ----------
-app.post('/api/fields', (req, res) => {
+app.post('/api/fields', async (req, res) => {
   const body = req.body || {};
   const label = String(body.label || '').trim();
   const type = FIELD_TYPES.includes(body.type) ? body.type : 'text';
@@ -331,148 +340,152 @@ app.post('/api/fields', (req, res) => {
   const required = body.required ? 1 : 0;
   if (!label) return res.status(400).json({ ok: false, error: '请填写字段名称' });
   try {
-    const maxRow = db.prepare('SELECT COALESCE(MAX(sort_order), 0) m FROM field_defs').get();
+    const maxRow = await db.get('SELECT COALESCE(MAX(sort_order), 0) m FROM field_defs');
     const key = 'cf_' + Date.now().toString(36);
-    db.prepare('INSERT INTO field_defs (key, label, type, options, required, sort_order) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(key, label, type, JSON.stringify(options), required, maxRow.m + 1);
-    res.status(201).json({ ok: true, data: getFields() });
+    await db.run('INSERT INTO field_defs (key, label, type, options, required, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
+      [key, label, type, JSON.stringify(options), required, maxRow.m + 1]);
+    res.status(201).json({ ok: true, data: await getFields() });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) return res.status(409).json({ ok: false, error: '字段名称已存在' });
+    if (/UNIQUE|duplicate key/i.test(String(e.message))) return res.status(409).json({ ok: false, error: '字段名称已存在' });
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
-app.put('/api/fields/:id', (req, res) => {
+app.put('/api/fields/:id', async (req, res) => {
   const body = req.body || {};
   const label = String(body.label || '').trim();
   if (!label) return res.status(400).json({ ok: false, error: '请填写字段名称' });
-  const row = db.prepare('SELECT * FROM field_defs WHERE id = ?').get(req.params.id);
+  const row = await db.get('SELECT * FROM field_defs WHERE id = ?', [req.params.id]);
   if (!row) return res.status(404).json({ ok: false, error: '字段不存在' });
   const type = FIELD_TYPES.includes(body.type) ? body.type : row.type;
   const options = type === 'select'
     ? (Array.isArray(body.options) ? body.options.map(x => String(x).trim()).filter(Boolean) : JSON.parse(row.options || '[]'))
     : [];
   try {
-    db.prepare('UPDATE field_defs SET label = ?, type = ?, options = ?, required = ? WHERE id = ?')
-      .run(label, type, JSON.stringify(options), body.required ? 1 : 0, req.params.id);
-    res.json({ ok: true, data: getFields() });
+    await db.run('UPDATE field_defs SET label = ?, type = ?, options = ?, required = ? WHERE id = ?',
+      [label, type, JSON.stringify(options), body.required ? 1 : 0, req.params.id]);
+    res.json({ ok: true, data: await getFields() });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) return res.status(409).json({ ok: false, error: '字段名称已存在' });
+    if (/UNIQUE|duplicate key/i.test(String(e.message))) return res.status(409).json({ ok: false, error: '字段名称已存在' });
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
-app.delete('/api/fields/:id', (req, res) => {
-  const row = db.prepare('SELECT * FROM field_defs WHERE id = ?').get(req.params.id);
+app.delete('/api/fields/:id', async (req, res) => {
+  const row = await db.get('SELECT * FROM field_defs WHERE id = ?', [req.params.id]);
   if (!row) return res.status(404).json({ ok: false, error: '字段不存在' });
   try {
-    db.exec('BEGIN');
-    db.prepare('DELETE FROM field_defs WHERE id = ?').run(req.params.id);
-    // 用 SQLite JSON 函数从每个学生 extra 中摘掉该字段，保留其他自定义字段
-    // SQLite JSON 路径必须带 $ 前缀，如 $."cf_mxy4yj78"
-    db.prepare('UPDATE students SET extra = json_remove(extra, ?)').run(`$."${row.key}"`);
-    db.exec('COMMIT');
+    await db.tx(async () => {
+      await db.run('DELETE FROM field_defs WHERE id = ?', [req.params.id]);
+      // 在 JS 里摘掉每个学生 extra 中的该字段，双库通用（不依赖 SQLite 的 json_remove）
+      const students = await db.all('SELECT id, extra FROM students');
+      for (const s of students) {
+        const obj = safeJson(s.extra);
+        if (!(row.key in obj)) continue;
+        delete obj[row.key];
+        await db.run('UPDATE students SET extra = ? WHERE id = ?', [JSON.stringify(obj), s.id]);
+      }
+    });
   } catch (e) {
-    db.exec('ROLLBACK');
     return res.status(500).json({ ok: false, error: e.message });
   }
-  res.json({ ok: true, data: getFields() });
+  res.json({ ok: true, data: await getFields() });
 });
 
 // ---------- 考试科目 ----------
-app.post('/api/subjects', (req, res) => {
+app.post('/api/subjects', async (req, res) => {
   const name = String((req.body && req.body.name) || '').trim();
   if (!name) return res.status(400).json({ ok: false, error: '请填写科目名称' });
   try {
-    const maxRow = db.prepare('SELECT COALESCE(MAX(sort_order), 0) m FROM subject_defs').get();
-    db.prepare('INSERT INTO subject_defs (name, sort_order) VALUES (?, ?)').run(name, maxRow.m + 1);
-    res.status(201).json({ ok: true, data: getSubjects() });
+    const maxRow = await db.get('SELECT COALESCE(MAX(sort_order), 0) m FROM subject_defs');
+    await db.run('INSERT INTO subject_defs (name, sort_order) VALUES (?, ?)', [name, maxRow.m + 1]);
+    res.status(201).json({ ok: true, data: await getSubjects() });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) return res.status(409).json({ ok: false, error: '该科目已存在' });
+    if (/UNIQUE|duplicate key/i.test(String(e.message))) return res.status(409).json({ ok: false, error: '该科目已存在' });
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
-app.put('/api/subjects/:id', (req, res) => {
+app.put('/api/subjects/:id', async (req, res) => {
   const name = String((req.body && req.body.name) || '').trim();
   if (!name) return res.status(400).json({ ok: false, error: '请填写科目名称' });
   try {
-    db.prepare('UPDATE subject_defs SET name = ? WHERE id = ?').run(name, req.params.id);
-    res.json({ ok: true, data: getSubjects() });
+    await db.run('UPDATE subject_defs SET name = ? WHERE id = ?', [name, req.params.id]);
+    res.json({ ok: true, data: await getSubjects() });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) return res.status(409).json({ ok: false, error: '该科目已存在' });
+    if (/UNIQUE|duplicate key/i.test(String(e.message))) return res.status(409).json({ ok: false, error: '该科目已存在' });
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
-app.delete('/api/subjects/:id', (req, res) => {
+app.delete('/api/subjects/:id', async (req, res) => {
   // score_values 通过外键 ON DELETE CASCADE 自动删除该科所有成绩
-  const info = db.prepare('DELETE FROM subject_defs WHERE id = ?').run(req.params.id);
+  const info = await db.run('DELETE FROM subject_defs WHERE id = ?', [req.params.id]);
   if (info.changes === 0) return res.status(404).json({ ok: false, error: '科目不存在' });
-  res.json({ ok: true, data: getSubjects() });
+  res.json({ ok: true, data: await getSubjects() });
 });
 
 // 统一排序接口：ids 为按新顺序排列的 id 数组
-function applyOrder(table, ids) {
-  if (!Array.isArray(ids)) return;
-  const stmt = db.prepare(`UPDATE ${table} SET sort_order = ? WHERE id = ?`);
-  db.exec('BEGIN');
-  ids.forEach((id, i) => stmt.run(i + 1, id));
-  db.exec('COMMIT');
+async function applyOrder(table, ids) {
+  if (!Array.isArray(ids) || !['field_defs', 'subject_defs'].includes(table)) return;
+  await db.tx(async () => {
+    for (let i = 0; i < ids.length; i++) {
+      await db.run(`UPDATE ${table} SET sort_order = ? WHERE id = ?`, [i + 1, ids[i]]);
+    }
+  });
 }
-app.post('/api/fields/reorder', (req, res) => {
-  applyOrder('field_defs', req.body && req.body.ids);
-  res.json({ ok: true, data: getFields() });
+app.post('/api/fields/reorder', async (req, res) => {
+  await applyOrder('field_defs', req.body && req.body.ids);
+  res.json({ ok: true, data: await getFields() });
 });
-app.post('/api/subjects/reorder', (req, res) => {
-  applyOrder('subject_defs', req.body && req.body.ids);
-  res.json({ ok: true, data: getSubjects() });
+app.post('/api/subjects/reorder', async (req, res) => {
+  await applyOrder('subject_defs', req.body && req.body.ids);
+  res.json({ ok: true, data: await getSubjects() });
 });
 
 // ==================== 考试场次接口 ====================
 
-app.get('/api/exams', (req, res) => {
-  const rows = db.prepare('SELECT * FROM exams ORDER BY exam_date DESC, id DESC').all();
+app.get('/api/exams', async (req, res) => {
+  const rows = await db.all('SELECT * FROM exams ORDER BY exam_date DESC, id DESC');
   res.json({ ok: true, data: rows });
 });
 
-app.post('/api/exams', (req, res) => {
+app.post('/api/exams', async (req, res) => {
   const { name, exam_date } = req.body || {};
   if (!name || !name.trim()) return res.status(400).json({ ok: false, error: '考试名称必填' });
   try {
-    const info = db.prepare('INSERT INTO exams (name, exam_date) VALUES (?, ?)')
-      .run(name.trim(), exam_date || null);
-    const row = db.prepare('SELECT * FROM exams WHERE id = ?').get(info.lastInsertRowid);
+    const info = await db.run('INSERT INTO exams (name, exam_date) VALUES (?, ?)', [name.trim(), exam_date || null]);
+    const row = await db.get('SELECT * FROM exams WHERE id = ?', [info.insertId]);
     res.status(201).json({ ok: true, data: row });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) {
+    if (/UNIQUE|duplicate key/i.test(String(e.message))) {
       return res.status(409).json({ ok: false, error: '该考试已存在（名称和日期相同）' });
     }
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
-app.delete('/api/exams/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM exams WHERE id = ?').run(req.params.id);
+app.delete('/api/exams/:id', async (req, res) => {
+  const info = await db.run('DELETE FROM exams WHERE id = ?', [req.params.id]);
   if (info.changes === 0) return res.status(404).json({ ok: false, error: '考试不存在' });
   res.json({ ok: true, deleted: info.changes });
 });
 
 // ==================== 届别与班级接口 ====================
 
-app.get('/api/classes', (req, res) => {
-  const currentCohort = getCurrentCohort();
-  const cohorts = db.prepare(`
+app.get('/api/classes', async (req, res) => {
+  const currentCohort = await getCurrentCohort();
+  const cohorts = (await db.all(`
     SELECT name FROM cohorts
     UNION
     SELECT DISTINCT TRIM(cohort) AS name FROM students
     WHERE cohort IS NOT NULL AND TRIM(cohort) <> ''
     ORDER BY name DESC
-  `).all().map(r => r.name);
-  const hasUnsetCohort = !!db.prepare(`
+  `)).map(r => r.name);
+  const hasUnsetCohort = !!(await db.get(`
     SELECT 1 FROM students WHERE cohort IS NULL OR TRIM(cohort) = '' LIMIT 1
-  `).get();
-  const classes = db.prepare(`
+  `));
+  const classes = await db.all(`
     SELECT COALESCE(NULLIF(TRIM(cohort), ''), '') AS cohort,
            COALESCE(NULLIF(TRIM(class_name), ''), '') AS class_name,
            COALESCE(NULLIF(TRIM(grade), ''), '') AS grade,
@@ -480,7 +493,7 @@ app.get('/api/classes', (req, res) => {
     FROM students
     GROUP BY cohort, class_name, grade
     ORDER BY cohort DESC, class_name ASC, grade ASC
-  `).all();
+  `);
   const cohortCounts = {};
   classes.forEach(c => { cohortCounts[c.cohort] = (cohortCounts[c.cohort] || 0) + c.count; });
   const latestCohort = cohorts.includes(currentCohort) ? currentCohort : (cohorts[0] || currentCohort);
@@ -491,82 +504,93 @@ app.get('/api/classes', (req, res) => {
 });
 
 // 轻量学生定位索引：供导入成绩前预览校验「届别+班级+座位号」是否匹配
-app.get('/api/student-index', (req, res) => {
-  const rows = db.prepare(`
+app.get('/api/student-index', async (req, res) => {
+  const rows = await db.all(`
     SELECT TRIM(COALESCE(cohort, '')) AS cohort,
            TRIM(COALESCE(class_name, '')) AS class_name,
            TRIM(COALESCE(seat_no, '')) AS seat_no,
            student_no, name
     FROM students
     ORDER BY cohort, class_name, seat_no
-  `).all();
-  const classes = db.prepare(`
+  `);
+  const classes = await db.all(`
     SELECT COALESCE(NULLIF(TRIM(cohort), ''), '') AS cohort,
            COALESCE(NULLIF(TRIM(class_name), ''), '') AS class_name,
            COUNT(*) AS count
     FROM students
     GROUP BY cohort, class_name
     ORDER BY cohort DESC, class_name ASC
-  `).all();
-  res.json({ ok: true, data: rows, classes, currentCohort: getCurrentCohort() });
+  `);
+  res.json({ ok: true, data: rows, classes, currentCohort: await getCurrentCohort() });
 });
 
-app.post('/api/cohorts', (req, res) => {
+app.post('/api/cohorts', async (req, res) => {
   const name = String((req.body && req.body.name) || '').trim();
   const setCurrent = req.body && req.body.setCurrent !== false;
   if (!name) return res.status(400).json({ ok: false, error: '请填写届别名称，如 2027届' });
   try {
-    db.exec('BEGIN');
-    db.prepare('INSERT OR IGNORE INTO cohorts (name) VALUES (?)').run(name);
-    if (setCurrent) {
-      db.exec('UPDATE cohorts SET is_current = 0');
-      db.prepare('UPDATE cohorts SET is_current = 1 WHERE name = ?').run(name);
-    }
-    db.exec('COMMIT');
-    const row = db.prepare('SELECT * FROM cohorts WHERE name = ?').get(name);
-    res.status(201).json({ ok: true, data: row, currentCohort: getCurrentCohort() });
+    await db.tx(async () => {
+      await db.run('INSERT INTO cohorts (name) VALUES (?) ON CONFLICT (name) DO NOTHING', [name]);
+      if (setCurrent) {
+        await db.run('UPDATE cohorts SET is_current = 0');
+        await db.run('UPDATE cohorts SET is_current = 1 WHERE name = ?', [name]);
+      }
+    });
+    const row = await db.get('SELECT * FROM cohorts WHERE name = ?', [name]);
+    res.status(201).json({ ok: true, data: row, currentCohort: await getCurrentCohort() });
   } catch (e) {
-    db.exec('ROLLBACK');
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
 // GET /api/cohorts/summary?cohort=XXX —— 清空前预览
-app.get('/api/cohorts/summary', (req, res) => {
+app.get('/api/cohorts/summary', async (req, res) => {
   const cohort = String((req.query.cohort || '')).trim();
   if (!cohort || cohort === '__all__' || cohort === '__none__') {
     return res.status(400).json({ ok: false, error: '请指定具体届别' });
   }
-  const students = db.prepare('SELECT COUNT(*) c FROM students WHERE cohort = ?').get(cohort).c;
-  const scores = db.prepare(`
+  const students = (await db.get('SELECT COUNT(*) c FROM students WHERE cohort = ?', [cohort])).c;
+  const scores = (await db.get(`
     SELECT COUNT(sv.id) c FROM score_values sv
     JOIN students s ON s.id = sv.student_id
     WHERE s.cohort = ?
-  `).get(cohort).c;
+  `, [cohort])).c;
   res.json({ ok: true, data: { cohort, students, scores } });
 });
 
 // DELETE /api/cohorts/clear —— 清空某届全部学生（成绩靠外键级联删除）
-app.delete('/api/cohorts/clear', (req, res) => {
+app.delete('/api/cohorts/clear', async (req, res) => {
   const cohort = String((req.body && req.body.cohort) || '').trim();
   if (!cohort || cohort === '__all__' || cohort === '__none__') {
     return res.status(400).json({ ok: false, error: '请指定具体届别' });
   }
-  const students = db.prepare('SELECT COUNT(*) c FROM students WHERE cohort = ?').get(cohort).c;
-  const scores = db.prepare(`
+  const students = (await db.get('SELECT COUNT(*) c FROM students WHERE cohort = ?', [cohort])).c;
+  const scores = (await db.get(`
     SELECT COUNT(sv.id) c FROM score_values sv
     JOIN students s ON s.id = sv.student_id
     WHERE s.cohort = ?
-  `).get(cohort).c;
-  const backupName = `students.db.before-clear-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;
-  const dbPath = path.join(__dirname, 'data', 'students.db');
-  fs.copyFileSync(dbPath, path.join(__dirname, 'data', backupName));
+  `, [cohort])).c;
+  // SQLite 可物理复制数据库文件备份；PostgreSQL 无法复制文件，改为导出该届数据 JSON
+  let backupName = null;
   try {
-    db.exec('BEGIN');
-    db.prepare('DELETE FROM students WHERE cohort = ?').run(cohort);
-    db.exec('COMMIT');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    if (db.driver === 'sqlite') {
+      backupName = `students.db.before-clear-${stamp}.bak`;
+      fs.copyFileSync(path.join(__dirname, 'data', 'students.db'), path.join(__dirname, 'data', backupName));
+    } else {
+      const rows = await db.all('SELECT * FROM students WHERE cohort = ?', [cohort]);
+      backupName = `cohort-${cohort}.before-clear-${stamp}.json`;
+      fs.writeFileSync(path.join(__dirname, 'data', backupName), JSON.stringify({ cohort, students: rows }, null, 2));
+    }
   } catch (e) {
-    db.exec('ROLLBACK');
+    console.warn('[备份] 清空前备份失败（容器磁盘可能不可写）：', e.message);
+    backupName = null;
+  }
+  try {
+    await db.tx(async () => {
+      await db.run('DELETE FROM students WHERE cohort = ?', [cohort]);
+    });
+  } catch (e) {
     return res.status(500).json({ ok: false, error: e.message });
   }
   res.json({ ok: true, cohort, deleted_students: students, deleted_scores: scores, backup: backupName });
@@ -576,15 +600,15 @@ app.delete('/api/cohorts/clear', (req, res) => {
 
 // GET /api/students?examId=X&cohort=&class_name=&search=&sort=&order=&rankBy=&rankScope=
 // 返回学生固定信息 + 自定义字段 + 指定考试的科目成绩/总分/排名
-app.get('/api/students', (req, res) => {
+app.get('/api/students', async (req, res) => {
   const search = (req.query.search || '').trim();
   const sortKey = (req.query.sort || '').trim();
   const order = req.query.order === 'asc' ? 'asc' : 'desc';
   const rankBy = (req.query.rankBy || '').trim();
   const rankScope = req.query.rankScope === 'class' ? 'class' : 'list';
-  const fields = getFields();
-  const subjects = getSubjects();
-  const targetExamId = req.query.examId || latestExamId();
+  const fields = await getFields();
+  const subjects = await getSubjects();
+  const targetExamId = req.query.examId || await latestExamId();
 
   const conditions = [];
   const params = [];
@@ -595,8 +619,8 @@ app.get('/api/students', (req, res) => {
   }
   addScopeFilters(conditions, params, req.query);
   const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
-  const rawRows = db.prepare(`SELECT s.* FROM students s${where} ORDER BY s.id`).all(...params);
-  const pivot = buildScorePivot(targetExamId, subjects);
+  const rawRows = await db.all(`SELECT s.* FROM students s${where} ORDER BY s.id`, params);
+  const pivot = await buildScorePivot(targetExamId, subjects);
 
   const rows = rawRows.map(r => {
     const base = mergeStudent(r);
@@ -631,21 +655,21 @@ app.get('/api/students', (req, res) => {
   res.json({ ok: true, data: rows, total: rows.length, examId: targetExamId });
 });
 
-app.get('/api/students/:id', (req, res) => {
-  const row = db.prepare('SELECT * FROM students WHERE id = ?').get(req.params.id);
+app.get('/api/students/:id', async (req, res) => {
+  const row = await db.get('SELECT * FROM students WHERE id = ?', [req.params.id]);
   if (!row) return res.status(404).json({ ok: false, error: '学生不存在' });
   res.json({ ok: true, data: mergeStudent(row) });
 });
 
-app.post('/api/students', (req, res) => {
-  const fields = getFields();
+app.post('/api/students', async (req, res) => {
+  const fields = await getFields();
   const body = req.body || {};
   if (!body.name) return res.status(400).json({ ok: false, error: '姓名必填' });
   const { builtin, custom } = splitStudentBody(body, fields);
   if (!builtin.class_name) return res.status(400).json({ ok: false, error: '班级必填（学号由届别+班级+座位号自动生成）' });
-  if (!builtin.cohort) builtin.cohort = getCurrentCohort();
-  const seat = cleanCode(builtin.seat_no) || nextSeatNo(builtin.cohort, builtin.class_name);
-  if (seatConflictId(builtin.cohort, builtin.class_name, seat)) {
+  if (!builtin.cohort) builtin.cohort = await getCurrentCohort();
+  const seat = cleanCode(builtin.seat_no) || await nextSeatNo(builtin.cohort, builtin.class_name);
+  if (await seatConflictId(builtin.cohort, builtin.class_name, seat)) {
     return res.status(409).json({ ok: false, error: `该班座位号 ${seat} 已存在，请换一个` });
   }
   builtin.seat_no = seat;
@@ -657,32 +681,33 @@ app.post('/api/students', (req, res) => {
   const cols = [...STUDENT_FIELDS, 'extra'].filter(f => builtin[f] !== undefined || f === 'extra');
   const values = cols.map(f => f === 'extra' ? JSON.stringify(custom) : builtin[f] ?? null);
   try {
-    const info = db.prepare(
-      `INSERT INTO students (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
-    ).run(...values);
-    const row = db.prepare('SELECT * FROM students WHERE id = ?').get(info.lastInsertRowid);
+    const info = await db.run(
+      `INSERT INTO students (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+      values
+    );
+    const row = await db.get('SELECT * FROM students WHERE id = ?', [info.insertId]);
     res.status(201).json({ ok: true, data: mergeStudent(row) });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) return res.status(409).json({ ok: false, error: '该班座位号已存在' });
+    if (/UNIQUE|duplicate key/i.test(String(e.message))) return res.status(409).json({ ok: false, error: '该班座位号已存在' });
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
-app.put('/api/students/:id', (req, res) => {
-  const fields = getFields();
-  const existing = db.prepare('SELECT * FROM students WHERE id = ?').get(req.params.id);
+app.put('/api/students/:id', async (req, res) => {
+  const fields = await getFields();
+  const existing = await db.get('SELECT * FROM students WHERE id = ?', [req.params.id]);
   if (!existing) return res.status(404).json({ ok: false, error: '学生不存在' });
   const { builtin, custom } = splitStudentBody(req.body, fields);
   // 学号不允许手改，始终由届别+班级+座位号重算
   delete builtin.student_no;
   const cohort = builtin.cohort !== undefined
-    ? (builtin.cohort || getCurrentCohort())
-    : (existing.cohort || getCurrentCohort());
+    ? (builtin.cohort || await getCurrentCohort())
+    : (existing.cohort || await getCurrentCohort());
   const className = builtin.class_name !== undefined ? builtin.class_name : existing.class_name;
   if (!className) return res.status(400).json({ ok: false, error: '班级必填' });
   const seat = cleanCode(builtin.seat_no !== undefined ? builtin.seat_no : existing.seat_no)
-    || nextSeatNo(cohort, className);
-  if (seatConflictId(cohort, className, seat, req.params.id)) {
+    || await nextSeatNo(cohort, className);
+  if (await seatConflictId(cohort, className, seat, req.params.id)) {
     return res.status(409).json({ ok: false, error: `该班座位号 ${seat} 已存在，请换一个` });
   }
   builtin.cohort = cohort;
@@ -701,17 +726,17 @@ app.put('/api/students/:id', (req, res) => {
   sets.push('extra = ?', "updated_at = datetime('now')");
   const values = [...cols.map(f => builtin[f]), JSON.stringify(mergedExtra), req.params.id];
   try {
-    db.prepare(`UPDATE students SET ${sets.join(', ')} WHERE id = ?`).run(...values);
-    const row = db.prepare('SELECT * FROM students WHERE id = ?').get(req.params.id);
+    await db.run(`UPDATE students SET ${sets.join(', ')} WHERE id = ?`, values);
+    const row = await db.get('SELECT * FROM students WHERE id = ?', [req.params.id]);
     res.json({ ok: true, data: mergeStudent(row) });
   } catch (e) {
-    if (String(e.message).includes('UNIQUE')) return res.status(409).json({ ok: false, error: '该班座位号已存在' });
+    if (/UNIQUE|duplicate key/i.test(String(e.message))) return res.status(409).json({ ok: false, error: '该班座位号已存在' });
     res.status(500).json({ ok: false, error: e.message });
   }
 });
 
-app.delete('/api/students/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM students WHERE id = ?').run(req.params.id);
+app.delete('/api/students/:id', async (req, res) => {
+  const info = await db.run('DELETE FROM students WHERE id = ?', [req.params.id]);
   if (info.changes === 0) return res.status(404).json({ ok: false, error: '学生不存在' });
   res.json({ ok: true, deleted: info.changes });
 });
@@ -719,15 +744,15 @@ app.delete('/api/students/:id', (req, res) => {
 // ==================== 成绩接口（动态科目） ====================
 
 // GET /api/scores/:studentId —— 某学生所有考试历史（按科目展示）
-app.get('/api/scores/:studentId', (req, res) => {
-  const subjects = getSubjects();
+app.get('/api/scores/:studentId', async (req, res) => {
+  const subjects = await getSubjects();
   const nameById = new Map(subjects.map(s => [s.id, s.name]));
-  const exams = db.prepare('SELECT id, name, exam_date FROM exams ORDER BY exam_date DESC, id DESC').all();
-  const values = db.prepare(`
+  const exams = await db.all('SELECT id, name, exam_date FROM exams ORDER BY exam_date DESC, id DESC');
+  const values = await db.all(`
     SELECT sv.exam_id, sv.subject_id, sv.value FROM score_values sv
     JOIN exams e ON e.id = sv.exam_id
     WHERE sv.student_id = ?
-  `).all(req.params.studentId);
+  `, [req.params.studentId]);
   const byExam = new Map();
   for (const v of values) {
     const name = nameById.get(v.subject_id);
@@ -749,8 +774,8 @@ app.get('/api/scores/:studentId', (req, res) => {
 });
 
 // 把 { "语文": 70, "数学": 80 } 或旧格式 { chinese: 70 } 解析为科目名 -> 分数
-function parseSubjectScores(body) {
-  const nameSet = new Set(getSubjects().map(s => s.name));
+async function parseSubjectScores(body) {
+  const nameSet = new Set((await getSubjects()).map(s => s.name));
   const legacy = { chinese: '语文', math: '数学', english: '英语' };
   const out = {};
   const src = body.subject_scores || body.scores || body;
@@ -764,142 +789,143 @@ function parseSubjectScores(body) {
   }
   return out;
 }
-const upsertScore = db.prepare(`
+const UPSERT_SCORE_SQL = `
   INSERT INTO score_values (student_id, exam_id, subject_id, value)
   VALUES (?, ?, ?, ?)
   ON CONFLICT(student_id, exam_id, subject_id) DO UPDATE SET
     value = excluded.value, updated_at = datetime('now')
-`);
+`;
+const upsertScore = (studentId, examId, subjectId, value) =>
+  db.run(UPSERT_SCORE_SQL, [studentId, examId, subjectId, value]);
 
 // POST /api/scores —— 录入/更新某学生某场考试的若干科目成绩
-app.post('/api/scores', (req, res) => {
+app.post('/api/scores', async (req, res) => {
   const body = req.body || {};
   if (!body.student_id || !body.exam_id) return res.status(400).json({ ok: false, error: '学生和考试必填' });
-  const parsed = parseSubjectScores(body);
+  const parsed = await parseSubjectScores(body);
   if (Object.keys(parsed).length === 0) return res.status(400).json({ ok: false, error: '请至少填写一科成绩' });
-  const subjectIds = Object.fromEntries(getSubjects().map(s => [s.name, s.id]));
+  const subjectIds = Object.fromEntries((await getSubjects()).map(s => [s.name, s.id]));
   try {
-    db.exec('BEGIN');
-    for (const [name, value] of Object.entries(parsed)) {
-      upsertScore.run(body.student_id, body.exam_id, subjectIds[name], value);
-    }
-    db.exec('COMMIT');
+    await db.tx(async () => {
+      for (const [name, value] of Object.entries(parsed)) {
+        await upsertScore(body.student_id, body.exam_id, subjectIds[name], value);
+      }
+    });
   } catch (e) {
-    db.exec('ROLLBACK');
     return res.status(500).json({ ok: false, error: e.message });
   }
   res.json({ ok: true, subjects: parsed });
 });
 
-app.delete('/api/scores/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM score_values WHERE id = ?').run(req.params.id);
+app.delete('/api/scores/:id', async (req, res) => {
+  const info = await db.run('DELETE FROM score_values WHERE id = ?', [req.params.id]);
   if (info.changes === 0) return res.status(404).json({ ok: false, error: '成绩不存在' });
   res.json({ ok: true, deleted: info.changes });
 });
 
 // POST /api/scores/batch —— 批量录入某场考试成绩（rows 以科目名为键）
 // body: { exam_id, rows, new_subjects?: string[], auto_create?: boolean }
-app.post('/api/scores/batch', (req, res) => {
+app.post('/api/scores/batch', async (req, res) => {
   const { exam_id, rows, new_subjects, auto_create } = req.body || {};
   if (!exam_id) return res.status(400).json({ ok: false, error: '请先选择考试' });
   if (!Array.isArray(rows) || rows.length === 0) {
     return res.status(400).json({ ok: false, error: '没有可导入的成绩' });
   }
   // 优先按「届别 + 班级 + 座位号」定位学生，兼容旧表的「学号」列
-  const findBySeat = db.prepare(`
+  const findBySeat = (cohort, className, seat) => db.get(`
     SELECT id FROM students
     WHERE TRIM(COALESCE(cohort, '')) = ? AND TRIM(COALESCE(class_name, '')) = ? AND TRIM(COALESCE(seat_no, '')) = ?
-  `);
-  const findByNo = db.prepare('SELECT id FROM students WHERE student_no = ?');
-  const insertSubject = db.prepare('INSERT INTO subject_defs (name, sort_order) VALUES (?, ?)');
+  `, [cohort, className, seat]);
+  const findByNo = no => db.get('SELECT id FROM students WHERE student_no = ?', [no]);
+  const insertSubject = (name, sort) => db.run('INSERT INTO subject_defs (name, sort_order) VALUES (?, ?)', [name, sort]);
   const results = [];
   const createdSubjects = [];
-  const totalStudents = db.prepare('SELECT COUNT(*) c FROM students').get().c;
-  const existingClasses = db.prepare(`
+  const totalStudents = (await db.get('SELECT COUNT(*) c FROM students')).c;
+  const existingClasses = await db.all(`
     SELECT COALESCE(NULLIF(TRIM(cohort), ''), '') AS cohort,
            COALESCE(NULLIF(TRIM(class_name), ''), '') AS class_name,
            COUNT(*) AS cnt
     FROM students GROUP BY cohort, class_name ORDER BY cohort DESC, class_name ASC
-  `).all();
+  `);
   const triedKeys = new Set();
   try {
-    db.exec('BEGIN');
-    // 1) 先建科目（排除保留列、已有科目），与成绩写入同事务
-    const maxSort = () => db.prepare('SELECT COALESCE(MAX(sort_order), 0) m FROM subject_defs').get().m;
-    let sort = maxSort();
-    const names = new Set(getSubjects().map(s => s.name));
-    const addSubject = name => {
-      const clean = normalizeHeader(name);
-      if (!clean || isIgnoredHeader(clean) || SCORE_RESERVED_HEADERS.has(clean) || names.has(clean)) return;
-      insertSubject.run(clean, ++sort);
-      names.add(clean);
-      createdSubjects.push(clean);
-    };
-    if (Array.isArray(new_subjects)) new_subjects.forEach(addSubject);
-    if (auto_create) {
-      const unknown = new Set();
-      for (const r of rows) {
-        for (const k of Object.keys(r || {})) {
-          const head = normalizeHeader(k);
-          if (isIgnoredHeader(head) || SCORE_RESERVED_HEADERS.has(head)) continue;
-          if (!names.has(head)) unknown.add(head);
+    await db.tx(async () => {
+      // 1) 先建科目（排除保留列、已有科目），与成绩写入同事务
+      const maxSort = async () => (await db.get('SELECT COALESCE(MAX(sort_order), 0) m FROM subject_defs')).m;
+      let sort = await maxSort();
+      const names = new Set((await getSubjects()).map(s => s.name));
+      const addSubject = async name => {
+        const clean = normalizeHeader(name);
+        if (!clean || isIgnoredHeader(clean) || SCORE_RESERVED_HEADERS.has(clean) || names.has(clean)) return;
+        await insertSubject(clean, ++sort);
+        names.add(clean);
+        createdSubjects.push(clean);
+      };
+      if (Array.isArray(new_subjects)) for (const s of new_subjects) await addSubject(s);
+      if (auto_create) {
+        const unknown = new Set();
+        for (const r of rows) {
+          for (const k of Object.keys(r || {})) {
+            const head = normalizeHeader(k);
+            if (isIgnoredHeader(head) || SCORE_RESERVED_HEADERS.has(head)) continue;
+            if (!names.has(head)) unknown.add(head);
+          }
         }
+        for (const label of unknown) await addSubject(label);
       }
-      unknown.forEach(addSubject);
-    }
-    const subjectIds = Object.fromEntries(getSubjects().map(s => [s.name, s.id]));
-    // 2) 写入成绩
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      const line = i + 2;
-      const cohort = String(r.cohort || r['届别'] || '').trim() || getCurrentCohort();
-      const className = String(r.class_name || r['班级'] || '').trim();
-      const seat = String(r.seat_no || r['座位号'] || r['座位'] || r['座号'] || '').trim();
-      const studentNo = String(r.student_no || r['学号'] || '').trim();
-      let student = (className && seat) ? findBySeat.get(cohort, className, seat) : null;
-      if (!student && studentNo) student = findByNo.get(studentNo);
-      if (!student) {
-        triedKeys.add(`${cohort} / ${className || '未填班级'} / 座位号 ${seat || '空'}`);
-        results.push({
-          line, ok: false, code: 'STUDENT_NOT_FOUND',
-          error: `未找到学生（${cohort} / ${className || '未填班级'} / 座位号 ${seat || '空'}）`,
-          hint: '先导入该届该班学生档案，或核对届别、班级、座位号是否与档案完全一致'
-        });
-        continue;
+      const subjectIds = Object.fromEntries((await getSubjects()).map(s => [s.name, s.id]));
+      // 2) 写入成绩
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const line = i + 2;
+        const cohort = String(r.cohort || r['届别'] || '').trim() || await getCurrentCohort();
+        const className = String(r.class_name || r['班级'] || '').trim();
+        const seat = String(r.seat_no || r['座位号'] || r['座位'] || r['座号'] || '').trim();
+        const studentNo = String(r.student_no || r['学号'] || '').trim();
+        let student = (className && seat) ? await findBySeat(cohort, className, seat) : null;
+        if (!student && studentNo) student = await findByNo(studentNo);
+        if (!student) {
+          triedKeys.add(`${cohort} / ${className || '未填班级'} / 座位号 ${seat || '空'}`);
+          results.push({
+            line, ok: false, code: 'STUDENT_NOT_FOUND',
+            error: `未找到学生（${cohort} / ${className || '未填班级'} / 座位号 ${seat || '空'}）`,
+            hint: '先导入该届该班学生档案，或核对届别、班级、座位号是否与档案完全一致'
+          });
+          continue;
+        }
+        const parsed = await parseSubjectScores(r);
+        if (Object.keys(parsed).length === 0) {
+          results.push({
+            line, ok: false, code: 'NO_VALID_SCORES',
+            error: '没有有效科目成绩',
+            hint: '至少填写一个已存在或已勾选新建的科目分数，且必须是数字（总分/排名列会被忽略）'
+          });
+          continue;
+        }
+        for (const [name, value] of Object.entries(parsed)) {
+          await upsertScore(student.id, exam_id, subjectIds[name], value);
+        }
+        results.push({ line, ok: true, name: studentNo || `${cohort}${className}${seat}` });
       }
-      const parsed = parseSubjectScores(r);
-      if (Object.keys(parsed).length === 0) {
-        results.push({
-          line, ok: false, code: 'NO_VALID_SCORES',
-          error: '没有有效科目成绩',
-          hint: '至少填写一个已存在或已勾选新建的科目分数，且必须是数字（总分/排名列会被忽略）'
-        });
-        continue;
-      }
-      for (const [name, value] of Object.entries(parsed)) {
-        upsertScore.run(student.id, exam_id, subjectIds[name], value);
-      }
-      results.push({ line, ok: true, name: studentNo || `${cohort}${className}${seat}` });
-    }
-    db.exec('COMMIT');
+    });
   } catch (e) {
-    db.exec('ROLLBACK');
     return res.status(500).json({ ok: false, error: e.message });
   }
   const success = results.filter(r => r.ok).length;
   const failed = rows.length - success;
   let guidance = '';
+  const currentCohort = await getCurrentCohort();
   if (failed > 0) {
     const notFound = results.filter(r => !r.ok && r.code === 'STUDENT_NOT_FOUND');
     if (notFound.length) {
       const sample = [...triedKeys].slice(0, 3).join('；');
       const parts = [`${notFound.length} 行匹配不到学生档案，例如：${sample}。`];
       if (totalStudents === 0) {
-        parts.push(`当前系统里还没有任何学生档案：请先到「学生档案」页点「导入学生」，导入包含「姓名、班级、座位号」的学生表（届别留空会自动填 ${getCurrentCohort()}），再回来录成绩。`);
+        parts.push(`当前系统里还没有任何学生档案：请先到「学生档案」页点「导入学生」，导入包含「姓名、班级、座位号」的学生表（届别留空会自动填 ${currentCohort}），再回来录成绩。`);
       } else {
         const classList = existingClasses.map(c => `${c.cohort || '未填届别'}/${c.class_name || '未填班级'}`).join('、');
         parts.push(`库中现有学生 ${totalStudents} 人，已有届别/班级：${classList || '（未填班级）'}。`);
-        parts.push(`请核对：①表格是否漏了「届别」列（不填默认按当前届 ${getCurrentCohort()} 匹配）；②班级写法必须与档案一字不差（如档案是「802」就不要写「802班」）；③座位号是否补零不一致（「35」与「035」算不同）；④该班学生若尚未录入，请先导入学生档案。`);
+        parts.push(`请核对：①表格是否漏了「届别」列（不填默认按当前届 ${currentCohort} 匹配）；②班级写法必须与档案一字不差（如档案是「802」就不要写「802班」）；③座位号是否补零不一致（「35」与「035」算不同）；④该班学生若尚未录入，请先导入学生档案。`);
       }
       guidance = parts.join(' ');
     } else {
@@ -912,17 +938,17 @@ app.post('/api/scores/batch', (req, res) => {
 
 // ==================== 统计接口（动态科目） ====================
 
-app.get('/api/stats', (req, res) => {
-  const examId = req.query.examId || latestExamId();
-  const subjects = getSubjects();
+app.get('/api/stats', async (req, res) => {
+  const examId = req.query.examId || await latestExamId();
+  const subjects = await getSubjects();
   const conds = ['sv.exam_id = ?'];
   const params = [examId];
   addScopeFilters(conds, params, req.query);
-  const values = db.prepare(`
+  const values = await db.all(`
     SELECT sv.student_id, sv.subject_id, sv.value FROM score_values sv
     JOIN students s ON s.id = sv.student_id
     WHERE ${conds.join(' AND ')}
-  `).all(...params);
+  `, params);
 
   const byStudent = new Map();
   const bySubject = new Map();
@@ -944,7 +970,7 @@ app.get('/api/stats', (req, res) => {
   const scopeParams = [];
   addScopeFilters(scopeConds, scopeParams, req.query);
   const scopeWhere = scopeConds.length ? ' WHERE ' + scopeConds.join(' AND ') : '';
-  const studentCount = db.prepare(`SELECT COUNT(*) c FROM students s${scopeWhere}`).get(...scopeParams).c;
+  const studentCount = (await db.get(`SELECT COUNT(*) c FROM students s${scopeWhere}`, scopeParams)).c;
   res.json({
     ok: true,
     data: {
@@ -975,100 +1001,97 @@ function normalizeStudentRow(raw, fields) {
 }
 
 // 在同一个事务里创建自定义字段（供导入自动建列复用）
-function createCustomField(label, type = 'text', options = [], required = false) {
+async function createCustomField(label, type = 'text', options = [], required = false) {
   const cleanLabel = normalizeHeader(label);
-  const existing = getFields();
+  const existing = await getFields();
   if (!cleanLabel || isIgnoredHeader(cleanLabel)) return null;
   if (BUILTIN_HEADER_MAP[cleanLabel] || existing.some(f => f.label === cleanLabel || f.key === cleanLabel)) {
     return null; // 内置字段或已有字段不重复创建
   }
-  const maxRow = db.prepare('SELECT COALESCE(MAX(sort_order), 0) m FROM field_defs').get();
+  const maxRow = await db.get('SELECT COALESCE(MAX(sort_order), 0) m FROM field_defs');
   const key = 'cf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   const safeType = FIELD_TYPES.includes(type) ? type : 'text';
   const opts = safeType === 'select'
     ? (Array.isArray(options) ? options.map(x => String(x).trim()).filter(Boolean) : [])
     : [];
-  db.prepare('INSERT INTO field_defs (key, label, type, options, required, sort_order) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(key, cleanLabel, safeType, JSON.stringify(opts), required ? 1 : 0, maxRow.m + 1);
+  await db.run('INSERT INTO field_defs (key, label, type, options, required, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
+    [key, cleanLabel, safeType, JSON.stringify(opts), required ? 1 : 0, maxRow.m + 1]);
   return { label: cleanLabel, key, type: safeType };
 }
 
 // POST /api/students/batch
 // body: { rows, new_fields?: [{label,type,options,required}], auto_create?: boolean }
 // new_fields 为前端预览确认后选择要新建的字段；auto_create 为纯 API 调用的兜底开关（未匹配列一律建文本字段）
-app.post('/api/students/batch', (req, res) => {
+app.post('/api/students/batch', async (req, res) => {
   const body = req.body || {};
   const rows = Array.isArray(body.rows) ? body.rows : [];
   if (rows.length === 0) return res.status(400).json({ ok: false, error: '没有可导入的数据' });
   const results = [];
   const createdFields = [];
-  const insert = db.prepare(
-    `INSERT INTO students (${[...STUDENT_FIELDS, 'extra'].join(', ')}) VALUES (${[...STUDENT_FIELDS, 'extra'].map(() => '?').join(', ')})`
-  );
+  const insertSql = `INSERT INTO students (${[...STUDENT_FIELDS, 'extra'].join(', ')}) VALUES (${[...STUDENT_FIELDS, 'extra'].map(() => '?').join(', ')})`;
   try {
-    db.exec('BEGIN');
-    // 1) 先建字段，再按最新配置解析每一行
-    if (Array.isArray(body.new_fields)) {
-      for (const nf of body.new_fields) {
-        const f = createCustomField(nf && (nf.label || nf.name), nf && nf.type, nf && nf.options, nf && nf.required);
-        if (f) createdFields.push(f);
-      }
-    }
-    if (body.auto_create) {
-      const unknown = new Set();
-      for (const r of rows) {
-        for (const [k, v] of Object.entries(r || {})) {
-          const head = normalizeHeader(k);
-          if (isIgnoredHeader(head)) continue;
-          const fields = getFields();
-          const mapped = BUILTIN_HEADER_MAP[head] || fields.some(f => f.label === head || f.key === head);
-          if (!mapped) unknown.add(head);
+    await db.tx(async () => {
+      // 1) 先建字段，再按最新配置解析每一行
+      if (Array.isArray(body.new_fields)) {
+        for (const nf of body.new_fields) {
+          const f = await createCustomField(nf && (nf.label || nf.name), nf && nf.type, nf && nf.options, nf && nf.required);
+          if (f) createdFields.push(f);
         }
       }
-      for (const label of unknown) {
-        const f = createCustomField(label);
-        if (f) createdFields.push(f);
+      if (body.auto_create) {
+        const unknown = new Set();
+        const existingFields = await getFields();
+        for (const r of rows) {
+          for (const [k] of Object.entries(r || {})) {
+            const head = normalizeHeader(k);
+            if (isIgnoredHeader(head)) continue;
+            const mapped = BUILTIN_HEADER_MAP[head] || existingFields.some(f => f.label === head || f.key === head);
+            if (!mapped) unknown.add(head);
+          }
+        }
+        for (const label of unknown) {
+          const f = await createCustomField(label);
+          if (f) createdFields.push(f);
+        }
       }
-    }
-    const fields = getFields();
-    // 2) 插入学生数据（与建字段同一事务）
-    for (let i = 0; i < rows.length; i++) {
-      const row = normalizeStudentRow(rows[i], fields);
-      const line = i + 2;
-      if (!row.name) {
-        results.push({ line, ok: false, code: 'MISSING_NAME', error: '姓名必填', hint: '请在表格中补填「姓名」列，或检查表头是否被写错' }); continue;
+      const fields = await getFields();
+      // 2) 插入学生数据（与建字段同一事务）
+      for (let i = 0; i < rows.length; i++) {
+        const row = normalizeStudentRow(rows[i], fields);
+        const line = i + 2;
+        if (!row.name) {
+          results.push({ line, ok: false, code: 'MISSING_NAME', error: '姓名必填', hint: '请在表格中补填「姓名」列，或检查表头是否被写错' }); continue;
+        }
+        if (!row.class_name) {
+          results.push({ line, ok: false, code: 'MISSING_CLASS', error: '班级必填', hint: '请在表格中补填「班级」列（学号由届别+班级+座位号自动生成）' }); continue;
+        }
+        const cohort = row.cohort || await getCurrentCohort();
+        const seat = cleanCode(row.seat_no) || await nextSeatNo(cohort, row.class_name);
+        if (await seatConflictId(cohort, row.class_name, seat)) {
+          results.push({
+            line, ok: false, code: 'SEAT_CONFLICT',
+            error: `该班座位号 ${seat} 已存在（${cohort} / ${row.class_name}）`,
+            hint: '同一届同一班座位号不能重复，请修改表中座位号或删除重复行；学号由「届别+班级+座位号」自动生成'
+          }); continue;
+        }
+        const missing = fields.find(f => f.required && !row[f.key]);
+        if (missing) {
+          results.push({ line, ok: false, code: 'MISSING_REQUIRED', error: `缺少必填字段「${missing.label}」`, hint: `请在表格中补填「${missing.label}」列，或在「字段与科目设置」中取消该字段的必填` }); continue;
+        }
+        const custom = {};
+        fields.forEach(f => { if (row[f.key] != null) custom[f.key] = row[f.key]; });
+        const values = STUDENT_FIELDS.map(f => {
+          if (f === 'cohort') return cohort;
+          if (f === 'seat_no') return seat;
+          if (f === 'student_no') return makeStudentNo(cohort, row.class_name, seat);
+          return row[f] ?? null;
+        });
+        values.push(JSON.stringify(custom));
+        await db.run(insertSql, values);
+        results.push({ line, ok: true, name: row.name });
       }
-      if (!row.class_name) {
-        results.push({ line, ok: false, code: 'MISSING_CLASS', error: '班级必填', hint: '请在表格中补填「班级」列（学号由届别+班级+座位号自动生成）' }); continue;
-      }
-      const cohort = row.cohort || getCurrentCohort();
-      const seat = cleanCode(row.seat_no) || nextSeatNo(cohort, row.class_name);
-      if (seatConflictId(cohort, row.class_name, seat)) {
-        results.push({
-          line, ok: false, code: 'SEAT_CONFLICT',
-          error: `该班座位号 ${seat} 已存在（${cohort} / ${row.class_name}）`,
-          hint: '同一届同一班座位号不能重复，请修改表中座位号或删除重复行；学号由「届别+班级+座位号」自动生成'
-        }); continue;
-      }
-      const missing = fields.find(f => f.required && !row[f.key]);
-      if (missing) {
-        results.push({ line, ok: false, code: 'MISSING_REQUIRED', error: `缺少必填字段「${missing.label}」`, hint: `请在表格中补填「${missing.label}」列，或在「字段与科目设置」中取消该字段的必填` }); continue;
-      }
-      const custom = {};
-      fields.forEach(f => { if (row[f.key] != null) custom[f.key] = row[f.key]; });
-      const values = STUDENT_FIELDS.map(f => {
-        if (f === 'cohort') return cohort;
-        if (f === 'seat_no') return seat;
-        if (f === 'student_no') return makeStudentNo(cohort, row.class_name, seat);
-        return row[f] ?? null;
-      });
-      values.push(JSON.stringify(custom));
-      insert.run(...values);
-      results.push({ line, ok: true, name: row.name });
-    }
-    db.exec('COMMIT');
+    });
   } catch (e) {
-    db.exec('ROLLBACK');
     return res.status(500).json({ ok: false, error: e.message });
   }
   const success = results.filter(r => r.ok).length;
@@ -1082,7 +1105,7 @@ app.post('/api/students/batch', (req, res) => {
     if (byCode.MISSING_CLASS) hints.push('补填「班级」列');
     if (byCode.SEAT_CONFLICT) hints.push('同一届同一班的座位号不能重复，请改座位号或删重复行');
     if (byCode.MISSING_REQUIRED) hints.push('补填自定义必填字段，或到「字段与科目设置」取消必填');
-    guidance = `共 ${failed} 行未导入。建议：${hints.join('；') || '按下方错误明细修改表格后重新导入'}。届别留空会自动填当前届 ${getCurrentCohort()}，座位号留空会按班内自动递增。`;
+    guidance = `共 ${failed} 行未导入。建议：${hints.join('；') || '按下方错误明细修改表格后重新导入'}。届别留空会自动填当前届 ${await getCurrentCohort()}，座位号留空会按班内自动递增。`;
   }
   res.json({ ok: true, total: rows.length, success, failed, results, created_fields: createdFields, guidance });
 });
@@ -1105,7 +1128,7 @@ app.post('/api/ai', async (req, res) => {
   if (!question) return res.status(400).json({ ok: false, error: '请输入要问的问题' });
   if (question.length > 500) return res.status(400).json({ ok: false, error: '问题请控制在 500 字以内' });
   try {
-    const ctx = ai.buildDataContext(req.body || {});
+    const ctx = await ai.buildDataContext(req.body || {});
     const answer = await ai.askModel(question, ctx.text);
     res.json({ ok: true, answer, summary: ctx.summary });
   } catch (e) {
@@ -1117,14 +1140,16 @@ app.post('/api/ai', async (req, res) => {
 const STUDENT_BUILTIN_TARGETS = ['届别', '座位号', '姓名', '性别', '年级', '班级', '住址', '家长姓名', '关系', '家长电话', '备注'];
 const SCORE_BUILTIN_TARGETS = ['届别', '班级', '座位号', '姓名'];
 
-function mappingTargets(mode) {
+async function mappingTargets(mode) {
   const builtin = mode === 'score' ? SCORE_BUILTIN_TARGETS : STUDENT_BUILTIN_TARGETS;
-  const existing = mode === 'score' ? getSubjects().map(s => s.name) : getFields().map(f => f.label);
+  const existing = mode === 'score'
+    ? (await getSubjects()).map(s => s.name)
+    : (await getFields()).map(f => f.label);
   return [...new Set([...builtin, ...existing])];
 }
-function getSavedHeaderMappings(mode) {
+async function getSavedHeaderMappings(mode) {
   const key = mode === 'score' ? 'header_mappings_score' : 'header_mappings_student';
-  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+  const row = await db.get('SELECT value FROM app_settings WHERE key = ?', [key]);
   return row ? safeJson(row.value) : {};
 }
 
@@ -1138,10 +1163,10 @@ app.post('/api/ai/map-headers', async (req, res) => {
     ? req.body.headers.map(h => String(h == null ? '' : h).trim()).filter(Boolean).slice(0, 60)
     : [];
   if (!headers.length) return res.status(400).json({ ok: false, error: '没有可映射的表头' });
-  const targets = mappingTargets(mode);
+  const targets = await mappingTargets(mode);
   try {
     const out = await ai.suggestHeaderMapping({
-      headers, mode, targets, savedMappings: getSavedHeaderMappings(mode)
+      headers, mode, targets, savedMappings: await getSavedHeaderMappings(mode)
     });
     // 白名单校验：模型不能映射到不存在的目标，也不能碰系统自动生成的学号
     const mappings = out.mappings.map(m => {
@@ -1160,11 +1185,11 @@ app.post('/api/ai/map-headers', async (req, res) => {
   }
 });
 
-app.post('/api/ai/map-headers/save', (req, res) => {
+app.post('/api/ai/map-headers/save', async (req, res) => {
   const mode = req.body && req.body.mode === 'score' ? 'score' : 'student';
   const mappings = Array.isArray(req.body && req.body.mappings) ? req.body.mappings : [];
-  const targets = mappingTargets(mode);
-  const saved = getSavedHeaderMappings(mode);
+  const targets = await mappingTargets(mode);
+  const saved = await getSavedHeaderMappings(mode);
   let count = 0;
   for (const m of mappings) {
     const from = String(m && m.from || '').trim();
@@ -1176,13 +1201,23 @@ app.post('/api/ai/map-headers/save', (req, res) => {
     }
   }
   const key = mode === 'score' ? 'header_mappings_score' : 'header_mappings_student';
-  db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(key, JSON.stringify(saved));
+  await db.run('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+    [key, JSON.stringify(saved)]);
   res.json({ ok: true, data: { saved: count } });
 });
 
-// ---------- 启动 ----------
-app.listen(PORT, () => {
-  console.log(`本地全栈服务已启动：http://localhost:${PORT}`);
-  console.log(`前端页面目录：${path.join(__dirname, '..', 'web')}（SERVE_WEB=0 可关闭托管）`);
-  console.log(`数据库文件：${path.join(__dirname, 'data', 'students.db')}`);
+// ---------- 启动：先等数据库初始化完成，再监听端口 ----------
+async function start() {
+  await db.init();
+  app.listen(PORT, () => {
+    console.log(`服务已启动：http://localhost:${PORT}`);
+    console.log(`数据库驱动：${db.driver === 'postgres' ? 'PostgreSQL（DATABASE_URL）' : 'SQLite（data/students.db）'}`);
+    if (process.env.SERVE_WEB !== '0') {
+      console.log(`前端页面目录：${path.join(__dirname, '..', 'web')}（SERVE_WEB=0 可关闭托管）`);
+    }
+  });
+}
+start().catch(e => {
+  console.error('[启动失败] 数据库初始化或监听失败：', e);
+  process.exit(1);
 });

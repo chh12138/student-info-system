@@ -1,4 +1,4 @@
-// auth.js —— 老师登录鉴权
+// auth.js —— 老师登录鉴权（全异步，兼容 SQLite / PostgreSQL）
 // 密码：Node 内置 crypto.scryptSync 加随机盐，数据库只存哈希
 // 会话：随机 token 放 httpOnly Cookie，数据库只存 token 的 SHA-256 哈希
 const crypto = require('node:crypto');
@@ -21,16 +21,19 @@ function verifyPassword(password, stored) {
   return hash.length === expected.length && crypto.timingSafeEqual(hash, expected);
 }
 
-function userCount() {
-  return db.prepare('SELECT COUNT(*) n FROM users').get().n;
+async function userCount() {
+  const row = await db.get('SELECT COUNT(*) n FROM users');
+  return Number(row ? row.n : 0);
 }
 
-function createUser(username, password, displayName) {
+async function createUser(username, password, displayName) {
   const name = String(username || '').trim();
-  const info = db.prepare(
-    'INSERT INTO users (username, password_hash, display_name) VALUES (?, ?, ?)'
-  ).run(name, hashPassword(password), String(displayName || name).trim() || name);
-  return { id: Number(info.lastInsertRowid), username: name, display_name: String(displayName || name).trim() || name };
+  const display = String(displayName || name).trim() || name;
+  const info = await db.run(
+    'INSERT INTO users (username, password_hash, display_name) VALUES (?, ?, ?)',
+    [name, hashPassword(password), display]
+  );
+  return { id: Number(info.insertId), username: name, display_name: display };
 }
 
 function parseCookies(header) {
@@ -49,17 +52,16 @@ function tokenHash(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
-function createSession(userId) {
+async function createSession(userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const expires = new Date(Date.now() + SESSION_DAYS * 86400 * 1000).toISOString();
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
-    .run(tokenHash(token), userId, expires);
+  await db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)', [tokenHash(token), userId, expires]);
   return token;
 }
 
-function deleteSession(token) {
+async function deleteSession(token) {
   if (!token) return;
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
+  await db.run('DELETE FROM sessions WHERE token_hash = ?', [tokenHash(token)]);
 }
 
 function getTokenFromReq(req) {
@@ -69,17 +71,18 @@ function getTokenFromReq(req) {
   return auth.startsWith('Bearer ') ? auth.slice(7).trim() : null;
 }
 
-function getSessionUser(token) {
+async function getSessionUser(token) {
   if (!token) return null;
   const hash = tokenHash(token);
-  const row = db.prepare(
+  const row = await db.get(
     `SELECT u.id, u.username, u.display_name, s.expires_at
      FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ?`
-  ).get(hash);
+     WHERE s.token_hash = ?`,
+    [hash]
+  );
   if (!row) return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+    await db.run('DELETE FROM sessions WHERE token_hash = ?', [hash]);
     return null;
   }
   return { id: row.id, username: row.username, display_name: row.display_name };
@@ -97,11 +100,15 @@ function clearSessionCookie(res) {
     `${COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`);
 }
 
-function requireAuth(req, res, next) {
-  const user = getSessionUser(getTokenFromReq(req));
-  if (!user) return res.status(401).json({ ok: false, error: '请先登录' });
-  req.user = user;
-  next();
+async function requireAuth(req, res, next) {
+  try {
+    const user = await getSessionUser(getTokenFromReq(req));
+    if (!user) return res.status(401).json({ ok: false, error: '请先登录' });
+    req.user = user;
+    next();
+  } catch (e) {
+    res.status(500).json({ ok: false, error: '登录状态校验失败：' + e.message });
+  }
 }
 
 module.exports = {

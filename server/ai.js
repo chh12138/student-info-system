@@ -45,7 +45,7 @@ function currentDateTimeLine() {
 }
 
 // 只把当前筛选范围内、脱敏后的成绩数据喂给模型（不含家长电话与住址）
-function buildDataContext({ examId, cohort, class_name } = {}) {
+async function buildDataContext({ examId, cohort, class_name } = {}) {
   const conditions = [];
   const params = [];
   const coh = String(cohort || '').trim();
@@ -56,21 +56,22 @@ function buildDataContext({ examId, cohort, class_name } = {}) {
   else if (cls) { conditions.push('s.class_name = ?'); params.push(cls); }
   const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
 
-  const students = db.prepare(
+  const students = await db.all(
     `SELECT s.id, s.name, s.cohort, s.grade, s.class_name, s.seat_no FROM students s${where}
-     ORDER BY s.cohort, s.class_name, s.seat_no, s.id`
-  ).all(...params);
+     ORDER BY s.cohort, s.class_name, s.seat_no, s.id`,
+    params
+  );
 
   const exam = examId
-    ? db.prepare('SELECT * FROM exams WHERE id = ?').get(examId)
-    : db.prepare('SELECT * FROM exams ORDER BY exam_date DESC, id DESC LIMIT 1').get();
-  const subjects = db.prepare('SELECT * FROM subject_defs ORDER BY sort_order, id').all();
+    ? await db.get('SELECT * FROM exams WHERE id = ?', [examId])
+    : await db.get('SELECT * FROM exams ORDER BY exam_date DESC, id DESC LIMIT 1');
+  const subjects = await db.all('SELECT * FROM subject_defs ORDER BY sort_order, id');
   const subjectNames = subjects.map(s => s.name);
   const nameById = new Map(subjects.map(s => [s.id, s.name]));
 
   const scoresByStudent = new Map();
   if (exam) {
-    for (const r of db.prepare('SELECT student_id, subject_id, value FROM score_values WHERE exam_id = ?').all(exam.id)) {
+    for (const r of await db.all('SELECT student_id, subject_id, value FROM score_values WHERE exam_id = ?', [exam.id])) {
       const name = nameById.get(r.subject_id);
       if (!name) continue;
       if (!scoresByStudent.has(r.student_id)) scoresByStudent.set(r.student_id, {});
