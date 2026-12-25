@@ -1567,7 +1567,7 @@ $('gradeSaveBtn').addEventListener('click', async () => {
   } catch (e) { toast(e.message, true); }
 });
 
-// ============ AI 成绩助手（后端代理调用模型，密钥不进前端） ============
+// ============ AI 助手（全局入口；后端代理调用模型，密钥不进前端） ============
 
 function aiAppend(role, text) {
   const div = document.createElement('div');
@@ -1576,14 +1576,18 @@ function aiAppend(role, text) {
   $('aiLog').appendChild(div);
   $('aiLog').scrollTop = $('aiLog').scrollHeight;
 }
+// 全局 AI 入口跟随当前所在视图的班级筛选；两个视图都隐藏时默认用成绩页筛选
+function aiScopePrefix() {
+  return $('viewScores').hidden ? 'profile' : 'score';
+}
 async function refreshAiStatus() {
   const payload = await request('/api/ai/status');
   const data = payload.data || payload;
-  const scope = scopeParams('score');
+  const scope = scopeParams(aiScopePrefix());
   const exam = exams.find(e => String(e.id) === String(currentExamId));
   const range = `当前范围：${scope.cohort || '全部届别'} / ${scope.class_name || '全部班级'} / ${exam ? exam.name : '未选考试'}`;
   $('aiStatus').textContent = data.configured
-    ? `${range} · 模型 ${data.model} · 仅依据当前成绩数据回答（不含家长电话与住址）`
+    ? `${range} · 模型 ${data.model} · 可查成绩（不含家长电话与住址），也可回答其他问题`
     : `${range} · 尚未配置模型密钥：请把 .env.example 复制为 .env，填入 AI_API_KEY 后重启服务`;
 }
 $('aiBtn').addEventListener('click', async () => {
@@ -1605,7 +1609,7 @@ async function sendAiQuestion() {
   $('aiLog').appendChild(thinking);
   $('aiLog').scrollTop = $('aiLog').scrollHeight;
   try {
-    const scope = scopeParams('score');
+    const scope = scopeParams(aiScopePrefix());
     const result = await request('/api/ai', {
       method: 'POST',
       body: JSON.stringify({ question, examId: currentExamId, ...scope })
