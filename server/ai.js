@@ -32,6 +32,18 @@ function aiConfig() {
   };
 }
 
+// 由后端实时计算当前日期时间，避免让模型猜日期或凭训练截止日回答
+function currentDateTimeLine() {
+  const now = new Date();
+  const dateText = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long'
+  }).format(now);
+  const timeText = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(now);
+  return `当前日期时间：${dateText} ${timeText}（系统实时提供，北京时间）`;
+}
+
 // 只把当前筛选范围内、脱敏后的成绩数据喂给模型（不含家长电话与住址）
 function buildDataContext({ examId, cohort, class_name } = {}) {
   const conditions = [];
@@ -84,6 +96,7 @@ function buildDataContext({ examId, cohort, class_name } = {}) {
   });
 
   const lines = [
+    currentDateTimeLine(),
     `查询范围：届别 ${coh || '全部'}，班级 ${cls || '全部'}；考试 ${exam ? exam.name + (exam.exam_date ? '（' + exam.exam_date + '）' : '') : '无'}`,
     `学生 ${rows.length} 人，科目：${subjectNames.join('、') || '无'}`
   ];
@@ -157,8 +170,9 @@ async function callModel(systemPrompt, userContent, temperature = 0.2) {
 async function askModel(question, contextText) {
   const systemPrompt = [
     '你是学校学生成绩管理系统的分析助手。',
-    '只能依据下面提供的「数据上下文」回答，禁止编造数据或引用上下文之外的信息。',
-    '涉及分数、名次、人数时必须严格使用上下文中的数字；上下文没有就直接说「数据中没有这项信息」。',
+    '回答学生数据问题时只能依据下面提供的「数据上下文」，禁止编造数据或引用上下文之外的信息。',
+    '涉及当前日期、星期、时间的问题，直接依据上下文中的「当前日期时间」回答，不要说「数据中没有这项信息」。',
+    '涉及分数、名次、人数时必须严格使用上下文中的数字；上下文没有就说明「数据中暂无这项信息」，不要猜测。',
     '涉及排名、前 N 名、最高/最低分时，必须直接引用「系统精确计算：总分榜 / 对应科目榜」，禁止从明细中自行挑选、比较或重新排序。',
     '用简洁中文回答，可分点列出，不要输出冗长套话。',
     '',
