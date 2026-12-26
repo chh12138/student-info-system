@@ -1734,15 +1734,18 @@ async function init() {
 }
 
 async function authInit() {
+  showLoading('正在连接服务…', '首次打开需初始化数据库，请稍候');
   try {
     const res = await request('/api/auth/status');
     const st = res.data || res;
     if (st.logged_in) { showLoggedIn(st.user); await init(); }
     else showLogin(st.needs_setup);
   } catch (e) {
-    $('loginOverlay').hidden = false;
+    showLogin(false);
     $('loginError').textContent = '无法连接服务：' + e.message;
     $('loginError').hidden = false;
+  } finally {
+    hideLoading();
   }
 }
 authInit();

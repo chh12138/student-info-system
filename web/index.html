@@ -381,10 +381,10 @@
 
   <input id="fileInput" type="file" accept=".xlsx,.xls" hidden>
   <!-- 全局加载遮罩：解析表格、等待 AI 识别表头等耗时操作时提示，避免用户以为没反应 -->
-  <div id="loadingMask" class="loading-mask" hidden>
+  <div id="loadingMask" class="loading-mask">
     <div class="loading-box" role="status" aria-live="polite">
       <span class="spinner" aria-hidden="true"></span>
-      <div class="loading-text" id="loadingText">正在处理…</div>
+      <div class="loading-text" id="loadingText">正在连接服务…</div>
       <div class="loading-sub" id="loadingSub" hidden></div>
     </div>
   </div>
