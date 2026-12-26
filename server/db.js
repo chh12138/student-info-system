@@ -157,6 +157,16 @@ const api = {
 // ---------- SQLite 专属历史结构迁移（云端新库不需要） ----------
 async function migrateLegacySqlite() {
   if (driver !== 'sqlite') return;
+  // 全新空库：先建表并写入默认科目，再走初始化流程（避免迁移逻辑访问尚不存在的 students 表）
+  const hasStudents = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='students'").get();
+  if (!hasStudents) {
+    sqlite.exec(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+    for (const [i, name] of ['语文', '数学', '英语'].entries()) {
+      await api.run('INSERT INTO subject_defs (name, sort_order) VALUES (?, ?) ON CONFLICT (name) DO NOTHING', [name, i + 1]);
+    }
+    await api.run("INSERT INTO app_settings (key, value) VALUES ('subjects_initialized', '1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value");
+    return;
+  }
   const columns = sqlite.prepare('PRAGMA table_info(students)').all();
   if (columns.some(c => c.name === 'chinese')) {
     console.log('[迁移] 检测到旧版单表结构，开始迁移到三表...');
@@ -268,7 +278,7 @@ async function init() {
   const gradeOpt = await api.get("SELECT 1 FROM app_settings WHERE key = 'grade_options'");
   if (!gradeOpt) {
     const defaults = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '初一', '初二', '初三', '高一', '高二', '高三'];
-    await api.run('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING', [JSON.stringify(defaults)]);
+    await api.run('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING', ['grade_options', JSON.stringify(defaults)]);
   }
 
   // 当前届：沿用已设置的，否则默认当前年份届（如 2026届）
