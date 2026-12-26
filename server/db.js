@@ -55,7 +55,11 @@ function makePgRunner(client) {
   const execQuery = async (sql, params = []) => {
     const finalSql = toPgSql(sql);
     // INSERT 时自动补 RETURNING id，让上层统一用 info.insertId 拿自增主键
-    const needId = /^\s*INSERT\b/i.test(finalSql) && !/\bRETURNING\b/i.test(finalSql);
+    // 注意：app_settings（主键 key）与 sessions（主键 token_hash）没有 id 列，不能补 RETURNING id
+    const noIdTable = /^\s*INSERT\s+INTO\s+([`"']?)(\w+)\1/i.exec(finalSql);
+    const needId = /^\s*INSERT\b/i.test(finalSql)
+      && !/\bRETURNING\b/i.test(finalSql)
+      && !(noIdTable && /^(app_settings|sessions)$/i.test(noIdTable[2]));
     const res = await client.query(needId ? finalSql + ' RETURNING id' : finalSql, params);
     return {
       rows: res.rows || [],
