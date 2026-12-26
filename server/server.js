@@ -7,6 +7,7 @@ const path = require('node:path');
 const db = require('./db');
 const ai = require('./ai');
 const auth = require('./auth');
+const parent = require('./parent');
 const { CURRENT_COHORT } = require('./config');
 
 const app = express();
@@ -91,8 +92,10 @@ app.post('/api/auth/login', async (req, res) => {
   if (!auth.verifyPassword(password, row.password_hash)) {
     return res.status(401).json({ ok: false, error: '用户名或密码错误' });
   }
-  auth.setSessionCookie(res, await auth.createSession(row.id));
-  res.json({ ok: true, data: { user: { id: row.id, username: row.username, display_name: row.display_name } } });
+  const token = await auth.createSession(row.id);
+  auth.setSessionCookie(res, token);
+  // 同时返回 token：网页继续用 httpOnly Cookie，安卓/小程序可用 Authorization: Bearer <token>
+  res.json({ ok: true, data: { token, user: { id: row.id, username: row.username, display_name: row.display_name } } });
 });
 
 app.post('/api/auth/logout', async (req, res) => {
@@ -117,7 +120,109 @@ app.post('/api/auth/password', auth.requireAuth, async (req, res) => {
   res.json({ ok: true, data: { changed: true } });
 });
 
-// 除上面的登录接口外，所有 /api/* 均需登录
+// ==================== 家长只读查询（公开接口，凭查询码登录，位于全局 requireAuth 之前） ====================
+
+app.post('/api/parent/login', async (req, res) => {
+  const ip = parent.clientIp(req);
+  if (!parent.allowAttempt(ip)) {
+    return res.status(429).json({ ok: false, error: '尝试次数过多，请 10 分钟后再试' });
+  }
+  try {
+    const result = await parent.loginWithCode(req.body && req.body.code);
+    if (!result) {
+      parent.recordFailure(ip);
+      return res.status(401).json({ ok: false, error: '查询码不正确、已停用或已过期' });
+    }
+    parent.clearFailures(ip);
+    parent.setParentCookie(res, result.token);
+    res.json({ ok: true, data: result });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: '查询失败：' + e.message });
+  }
+});
+
+app.post('/api/parent/logout', async (req, res) => {
+  await parent.logoutToken(parent.getTokenFromReq(req));
+  parent.clearParentCookie(res);
+  res.json({ ok: true, data: { logged_out: true } });
+});
+
+app.get('/api/parent/status', parent.requireParent, (req, res) => {
+  res.json({ ok: true, data: { student: req.parentStudent } });
+});
+
+// 只返回孩子的基本档案，不含内部学号、家长手机号、备注等敏感信息
+app.get('/api/parent/profile', parent.requireParent, (req, res) => {
+  const s = req.parentStudent;
+  res.json({ ok: true, data: {
+    name: s.name, cohort: s.cohort, grade: s.grade, class_name: s.class_name, seat_no: s.seat_no
+  } });
+});
+
+// 返回该学生所有考试历史 + 总分/各科在班内的排名，不返回任何其他学生的数据
+app.get('/api/parent/scores', parent.requireParent, async (req, res) => {
+  const student = req.parentStudent;
+  const subjects = await getSubjects();
+  const nameById = new Map(subjects.map(s => [s.id, s.name]));
+  const exams = await db.all('SELECT id, name, exam_date FROM exams ORDER BY exam_date DESC, id DESC');
+  const values = await db.all(`
+    SELECT sv.exam_id, sv.subject_id, sv.value FROM score_values sv
+    WHERE sv.student_id = ?
+  `, [student.id]);
+  const byExam = new Map();
+  for (const v of values) {
+    const name = nameById.get(v.subject_id);
+    if (!name) continue;
+    if (!byExam.has(v.exam_id)) byExam.set(v.exam_id, {});
+    byExam.get(v.exam_id)[name] = v.value;
+  }
+  const classmates = await db.all(
+    'SELECT id FROM students WHERE cohort = ? AND class_name = ?',
+    [student.cohort || '', student.class_name || '']
+  );
+  const classIds = classmates.map(c => c.id);
+  const results = [];
+  for (const e of exams) {
+    const scores = byExam.get(e.id) || {};
+    if (!Object.keys(scores).length) continue;
+    const vals = Object.values(scores).filter(v => v != null);
+    const total = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) * 10) / 10 : null;
+    const pivot = await buildScorePivot(e.id, subjects);
+    const rows = classIds.map(id => {
+      const sc = pivot.get(id);
+      return {
+        id,
+        cohort: student.cohort,
+        class_name: student.class_name,
+        subject_scores: sc ? sc.subject_scores : {},
+        total: sc ? sc.total : null
+      };
+    });
+    applyRanking(rows, 'total', 'class', subjects);
+    const rankTotal = (rows.find(r => r.id === student.id) || {}).rank ?? null;
+    const rankSubjects = {};
+    for (const sub of subjects) {
+      applyRanking(rows, sub.name, 'class', subjects);
+      rankSubjects[sub.name] = (rows.find(r => r.id === student.id) || {}).rank ?? null;
+    }
+    results.push({
+      exam_id: e.id, exam_name: e.name, exam_date: e.exam_date,
+      subject_scores: scores, total,
+      rank_total: rankTotal, rank_subjects: rankSubjects
+    });
+  }
+  res.json({ ok: true, data: {
+    student: {
+      name: student.name, cohort: student.cohort, grade: student.grade,
+      class_name: student.class_name, seat_no: student.seat_no
+    },
+    subjects: subjects.map(s => s.name),
+    class_size: classIds.length,
+    exams: results
+  } });
+});
+
+// 除上面的登录接口与家长查询接口外，所有 /api/* 均需管理员登录
 app.use('/api', auth.requireAuth);
 
 // 内置学生字段（每个学校都有的基础列，不可删除）
@@ -1213,6 +1318,90 @@ app.post('/api/ai/map-headers/save', async (req, res) => {
   await db.run('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
     [key, JSON.stringify(saved)]);
   res.json({ ok: true, data: { saved: count } });
+});
+
+// ==================== 家长查询码管理（仅管理员，位于全局 requireAuth 之后） ====================
+
+// GET /api/parent/codes —— 查询码状态列表（绝不返回明文或哈希）
+app.get('/api/parent/codes', async (req, res) => {
+  const conds = [];
+  const params = [];
+  if (req.query.cohort) { conds.push('s.cohort = ?'); params.push(String(req.query.cohort)); }
+  if (req.query.class_name) { conds.push('s.class_name = ?'); params.push(String(req.query.class_name)); }
+  const where = conds.length ? ' WHERE ' + conds.join(' AND ') : '';
+  const rows = await db.all(`
+    SELECT s.id, s.name, s.cohort, s.grade, s.class_name, s.seat_no,
+           pc.active, pc.expires_at, pc.last_used_at, pc.created_at
+    FROM students s
+    LEFT JOIN parent_codes pc ON pc.student_id = s.id
+    ${where}
+    ORDER BY s.cohort DESC, s.class_name, s.seat_no, s.id
+  `, params);
+  const data = rows.map(r => ({
+    student_id: r.id, name: r.name, cohort: r.cohort, grade: r.grade,
+    class_name: r.class_name, seat_no: r.seat_no,
+    has_code: Boolean(r.active != null),
+    active: r.active == null ? false : Boolean(r.active),
+    expired: parent.isExpired(r.expires_at),
+    expires_at: r.expires_at, last_used_at: r.last_used_at, created_at: r.created_at
+  }));
+  res.json({ ok: true, data, total: data.length });
+});
+
+// POST /api/parent/codes —— 生成 / 重置 / 停用查询码
+// body: { action: 'generate'|'reset'|'disable', student_ids?: [], expires_days?: number, cohort?, class_name? }
+app.post('/api/parent/codes', async (req, res) => {
+  const body = req.body || {};
+  const action = ['generate', 'reset', 'disable'].includes(body.action) ? body.action : 'generate';
+  const expiresDays = body.expires_days == null ? 0 : Number(body.expires_days);
+  const conds = [];
+  const params = [];
+  if (body.cohort) { conds.push('s.cohort = ?'); params.push(String(body.cohort)); }
+  if (body.class_name) { conds.push('s.class_name = ?'); params.push(String(body.class_name)); }
+  const where = conds.length ? ' WHERE ' + conds.join(' AND ') : '';
+  const all = await db.all(`
+    SELECT s.id, s.name, s.cohort, s.grade, s.class_name, s.seat_no,
+           pc.id AS code_id, pc.active, pc.expires_at
+    FROM students s
+    LEFT JOIN parent_codes pc ON pc.student_id = s.id
+    ${where}
+    ORDER BY s.id
+  `, params);
+  const filterIds = Array.isArray(body.student_ids)
+    ? new Set(body.student_ids.map(x => Number(x)).filter(Number.isFinite))
+    : null;
+  const targets = all.filter(r => !filterIds || filterIds.has(r.id));
+  if (!targets.length) return res.status(400).json({ ok: false, error: '没有匹配的学生' });
+
+  const issued = [];
+  let skipped = 0, disabled = 0;
+  await db.tx(async () => {
+    for (const r of targets) {
+      if (action === 'disable') {
+        await parent.disableCode(r.id);
+        disabled++;
+      } else if (action === 'reset' || !r.code_id || !r.active || parent.isExpired(r.expires_at)) {
+        const { code, expires_at } = await parent.issueCode(r.id, expiresDays);
+        issued.push({
+          student_id: r.id, name: r.name, cohort: r.cohort, grade: r.grade,
+          class_name: r.class_name, seat_no: r.seat_no, code, expires_at
+        });
+      } else {
+        skipped++;
+      }
+    }
+  });
+  res.json({ ok: true, data: { action, issued, skipped, disabled } });
+});
+
+app.delete('/api/parent/codes/:studentId', async (req, res) => {
+  const sid = Number(req.params.studentId);
+  if (!Number.isFinite(sid)) return res.status(400).json({ ok: false, error: '学生 ID 无效' });
+  await db.tx(async () => {
+    await db.run('DELETE FROM parent_codes WHERE student_id = ?', [sid]);
+    await db.run('DELETE FROM parent_sessions WHERE student_id = ?', [sid]);
+  });
+  res.json({ ok: true, data: { deleted: true } });
 });
 
 // ---------- 启动：先等数据库初始化完成，再监听端口 ----------

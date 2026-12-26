@@ -1749,6 +1749,127 @@ $('pwdSaveBtn').addEventListener('click', async () => {
   } catch (ex) { err.textContent = ex.message; err.hidden = false; }
 });
 
+// ============ 家长查询码管理 ============
+let pcRows = [];
+let pcIssued = [];
+
+function pcScopeParams() {
+  const o = {};
+  if ($('pcCohort').value) o.cohort = $('pcCohort').value;
+  if ($('pcClass').value) o.class_name = $('pcClass').value;
+  return o;
+}
+function pcScopeQuery() {
+  return Object.entries(pcScopeParams())
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+}
+function pcCsv(rows, withCode) {
+  const q = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const lines = [withCode
+    ? ['届别', '班级', '座位号', '姓名', '查询码'].map(q).join(',')
+    : ['届别', '班级', '座位号', '姓名', '状态', '最后使用'].map(q).join(',')];
+  for (const r of rows) {
+    lines.push(withCode
+      ? [r.cohort, r.class_name, r.seat_no, r.name, r.code].map(q).join(',')
+      : [r.cohort, r.class_name, r.seat_no, r.name, r.statusText, r.last_used_at].map(q).join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n');
+}
+function pcDownload(filename, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function showPcIssued(issued) {
+  pcIssued = issued || [];
+  $('pcResult').hidden = pcIssued.length === 0;
+  $('pcResultBody').innerHTML = pcIssued.map(r =>
+    `<tr><td>${esc(r.name)}</td><td>${esc(r.cohort || '')} ${esc(r.class_name || '')}</td><td class="pc-code">${esc(r.code)}</td></tr>`
+  ).join('');
+}
+function renderParentCodes() {
+  $('pcBody').innerHTML = pcRows.map(r => {
+    const status = !r.has_code ? '<span class="pc-status-off">未生成</span>'
+      : (!r.active ? '<span class="pc-status-off">已停用</span>'
+      : (r.expired ? '<span class="pc-status-off">已过期</span>' : '<span class="pc-status-on">已启用</span>'));
+    const ops = !r.has_code
+      ? `<button type="button" data-pc-action="generate" data-id="${r.student_id}">生成</button>`
+      : `<button type="button" data-pc-action="reset" data-id="${r.student_id}">重置</button>
+         <button type="button" data-pc-action="disable" data-id="${r.student_id}">停用</button>`;
+    return `<tr><td>${esc(r.seat_no) || '—'}</td><td>${esc(r.name)}</td>` +
+      `<td>${esc(r.cohort || '')} ${esc(r.class_name || '')}</td><td>${status}</td>` +
+      `<td>${esc((r.last_used_at || '').slice(0, 16).replace('T', ' ')) || '—'}</td><td>${ops}</td></tr>`;
+  }).join('');
+}
+async function loadParentCodes() {
+  const qs = pcScopeQuery();
+  const { data } = await request('/api/parent/codes' + (qs ? '?' + qs : ''));
+  pcRows = data;
+  const coh = $('pcCohort').value;
+  const classes = [...new Set(pcRows.filter(r => !coh || r.cohort === coh).map(r => r.class_name).filter(Boolean))];
+  const prev = $('pcClass').value;
+  $('pcClass').innerHTML = '<option value="">全部班级</option>' +
+    classes.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  if (classes.includes(prev)) $('pcClass').value = prev;
+  renderParentCodes();
+}
+async function postParentCodes(body) {
+  showLoading('正在处理查询码…');
+  try {
+    const { data } = await request('/api/parent/codes', {
+      method: 'POST', body: JSON.stringify(body)
+    });
+    showPcIssued(data.issued);
+    await loadParentCodes();
+    const msg = [];
+    if (data.issued && data.issued.length) msg.push(`生成 ${data.issued.length} 个`);
+    if (data.disabled) msg.push(`停用 ${data.disabled} 个`);
+    if (data.skipped) msg.push(`跳过 ${data.skipped} 个已有码`);
+    toast(msg.join('，') || '操作完成');
+  } finally {
+    hideLoading();
+  }
+}
+
+$('parentCodesBtn').addEventListener('click', async () => {
+  const cohorts = [...new Set([activeCohort, ...(classOptions.cohorts || [])].filter(Boolean))];
+  $('pcCohort').innerHTML = '<option value="">全部届别</option>' +
+    cohorts.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  $('pcCohort').value = activeCohort || '';
+  $('pcClass').value = '';
+  showPcIssued([]);
+  $('parentCodesModal').hidden = false;
+  showLoading('正在读取查询码…');
+  try { await loadParentCodes(); }
+  catch (e) { toast('读取查询码失败：' + e.message, true); }
+  finally { hideLoading(); }
+});
+$('pcCloseBtn').addEventListener('click', () => {
+  $('parentCodesModal').hidden = true;
+  showPcIssued([]);
+});
+$('pcCohort').addEventListener('change', () => { $('pcClass').value = ''; loadParentCodes().catch(e => toast(e.message, true)); });
+$('pcClass').addEventListener('change', () => loadParentCodes().catch(e => toast(e.message, true)));
+$('pcGenerateBtn').addEventListener('click', () =>
+  postParentCodes({ action: 'generate', ...pcScopeParams() }).catch(e => toast(e.message, true)));
+$('pcResetBtn').addEventListener('click', () => {
+  if (!confirm('重置会让所选范围内家长手上的旧查询码立即失效，确定继续吗？')) return;
+  postParentCodes({ action: 'reset', ...pcScopeParams() }).catch(e => toast(e.message, true));
+});
+$('pcBody').addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-pc-action]');
+  if (!btn) return;
+  const action = btn.dataset.pcAction;
+  if ((action === 'reset' || action === 'disable') && !confirm(action === 'reset' ? '重置后旧查询码立即失效，确定吗？' : '停用后家长将无法再查询成绩，确定吗？')) return;
+  postParentCodes({ action, student_ids: [Number(btn.dataset.id)] }).catch(err => toast(err.message, true));
+});
+$('pcDownloadCodesBtn').addEventListener('click', () => {
+  if (!pcIssued.length) return;
+  pcDownload('家长查询码.csv', pcCsv(pcIssued, true));
+});
+
 // ============ 初始化 ============
 async function init() {
   // 这三个接口互不依赖，并行请求，减少云端高延迟网络下的等待

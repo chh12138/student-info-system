@@ -107,3 +107,25 @@ CREATE INDEX IF NOT EXISTS idx_score_values_exam ON score_values(exam_id);
 CREATE INDEX IF NOT EXISTS idx_score_values_student ON score_values(student_id);
 CREATE INDEX IF NOT EXISTS idx_students_cohort_class ON students(cohort, class_name);
 CREATE INDEX IF NOT EXISTS idx_students_seat ON students(cohort, class_name, seat_no);
+
+-- 家长查询码：一个学生一条，只存 SHA-256 哈希，明文仅在生成时返回一次
+CREATE TABLE IF NOT EXISTS parent_codes (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id   INTEGER NOT NULL UNIQUE,
+  code_hash    TEXT NOT NULL,
+  active       INTEGER NOT NULL DEFAULT 1,
+  expires_at   TEXT,
+  last_used_at TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+);
+
+-- 家长会话：家长登录后的 token 哈希，只能访问关联的那一个学生
+CREATE TABLE IF NOT EXISTS parent_sessions (
+  token_hash TEXT PRIMARY KEY,
+  student_id INTEGER NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_parent_sessions_student ON parent_sessions(student_id);
