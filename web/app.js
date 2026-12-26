@@ -15,6 +15,25 @@ const API_BASE = (() => {
   return '';
 })();
 const API = '/api/students';
+// SheetJS 约 0.9 MB，改为首次导入/导出时按需加载，避免拖慢首屏（尤其带宽受限的云主机）
+let xlsxPromise = null;
+function ensureXlsx() {
+  if (window.XLSX) return Promise.resolve();
+  if (!xlsxPromise) {
+    showLoading('正在加载 Excel 组件…', '首次使用需下载约 0.9 MB，请稍候');
+    xlsxPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/xlsx.full.min.js';
+      s.onload = () => resolve();
+      s.onerror = () => {
+        xlsxPromise = null;
+        reject(new Error('Excel 组件加载失败，请检查网络后重试'));
+      };
+      document.head.appendChild(s);
+    }).finally(() => hideLoading());
+  }
+  return xlsxPromise;
+}
 const BUILTIN_PROFILE_HEADS = ['届别', '座位号', '姓名', '性别', '年级班级', '家长姓名', '关系', '家长电话', '住址'];
 const STUDENT_HEADERS = ['姓名', '性别', '年级', '班级', '座位号', '住址', '家长姓名', '关系', '家长电话', '备注'];
 const BUILTIN_HEADER_MAP = {
@@ -769,7 +788,8 @@ const STUDENT_EXPORT_COLS = STUDENT_HEADERS.map(cn => [cn, BUILTIN_HEADER_MAP[cn
 function studentExportHeaders() {
   return [...STUDENT_HEADERS, ...settings.fields.map(f => f.label)];
 }
-$('templateBtn').addEventListener('click', () => {
+$('templateBtn').addEventListener('click', async () => {
+  try { await ensureXlsx(); } catch (e) { toast(e.message, true); return; }
   const heads = studentExportHeaders();
   const sheet = XLSX.utils.aoa_to_sheet([heads]);
   sheet['!cols'] = heads.map(h => ({ wch: Math.max(h.length * 2 + 2, 10) }));
@@ -787,6 +807,7 @@ $('exportProfileBtn').addEventListener('click', async () => {
   if (search) params.push(`search=${encodeURIComponent(search)}`);
   const query = params.length ? '?' + params.join('&') : '';
   try {
+    await ensureXlsx();
     const { data } = await request(API + query);
     if (data.length === 0) { toast('没有数据可导出', true); return; }
     const heads = studentExportHeaders();
@@ -815,6 +836,7 @@ function handleFile(e) {
   reader.onload = async evt => {
     try {
       showLoading('正在解析表格内容…', file.name);
+      await ensureXlsx();
       const wb = XLSX.read(new Uint8Array(evt.target.result), { type: 'array' });
       // raw:false 让日期/长学号按单元格显示文本读取，避免被转成数字序列号或科学计数法
       const raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false });
@@ -1334,7 +1356,8 @@ $('importConfirmBtn').addEventListener('click', async () => {
 function scoreHeaders() {
   return ['届别', '班级', '座位号', ...settings.subjects.map(s => s.name)];
 }
-$('scoreTemplateBtn').addEventListener('click', () => {
+$('scoreTemplateBtn').addEventListener('click', async () => {
+  try { await ensureXlsx(); } catch (e) { toast(e.message, true); return; }
   const heads = scoreHeaders();
   const sheet = XLSX.utils.aoa_to_sheet([heads]);
   sheet['!cols'] = heads.map(h => ({ wch: Math.max(h.length * 2 + 2, 10) }));
@@ -1361,6 +1384,7 @@ $('exportBtn').addEventListener('click', async () => {
   }
   const query = params.length ? '?' + params.join('&') : '';
   try {
+    await ensureXlsx();
     const { data } = await request(API + query);
     if (data.length === 0) { toast('没有数据可导出', true); return; }
     const subs = settings.subjects.map(s => s.name);
@@ -1727,10 +1751,9 @@ $('pwdSaveBtn').addEventListener('click', async () => {
 
 // ============ 初始化 ============
 async function init() {
-  await loadSettings();   // 先拿字段/科目配置，再渲染表头与表单
-  await loadOptions();    // 确定默认届别与班级选项
-  await loadExams();
-  await loadProfileList();
+  // 这三个接口互不依赖，并行请求，减少云端高延迟网络下的等待
+  await Promise.all([loadSettings(), loadOptions(), loadExams()]);
+  await loadProfileList(); // 依赖 loadOptions 确定的默认届别与筛选条件
 }
 
 async function authInit() {

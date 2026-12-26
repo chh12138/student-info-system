@@ -31,9 +31,18 @@ app.use(express.json());
 // 本地开发仍由后端顺手托管前端页面（start.bat 打开 http://localhost:3000 即可用）；
 // 若前端已独立部署，可设环境变量 SERVE_WEB=0 关闭这里的静态托管
 if (process.env.SERVE_WEB !== '0') {
-  // 禁用静态资源缓存，避免改完 HTML/CSS/JS 后浏览器还显示旧界面
-  app.use(express.static(path.join(__dirname, '..', 'web'), {
-    setHeaders: res => res.setHeader('Cache-Control', 'no-store')
+  const webDir = path.join(__dirname, '..', 'web');
+  app.use(express.static(webDir, {
+    setHeaders(res, filePath) {
+      const rel = path.relative(webDir, filePath).replace(/\\/g, '/');
+      if (rel.startsWith('vendor/')) {
+        // 第三方库不会变动，强缓存 30 天；云端带宽有限时避免每次刷新重下 0.9 MB
+        res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+      } else {
+        // HTML/CSS/JS 必须每次校验更新（ETag 304 仅几百字节），既保证发版即时生效又不重复下载
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    }
   }));
 }
 
