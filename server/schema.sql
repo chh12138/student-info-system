@@ -50,6 +50,16 @@ CREATE TABLE IF NOT EXISTS subject_defs (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- 考试场次表：一次考试一条，全班共享（如"2026期中考试"）
+-- 注意：必须建在 score_values 之前，PostgreSQL 不允许外键先引用尚未存在的表
+CREATE TABLE IF NOT EXISTS exams (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL,
+  exam_date  TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (name, exam_date)
+);
+
 -- 成绩明细表：一个学生一次考试一个科目一条记录
 -- 相比写死 chinese/math/english 三列，这样科目可以无限扩展
 -- 外键 ON DELETE CASCADE：删学生、删考试、删科目时，相关成绩自动删除
@@ -71,15 +81,6 @@ CREATE TABLE IF NOT EXISTS score_values (
 CREATE TABLE IF NOT EXISTS app_settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
-);
-
--- 考试场次表：一次考试一条，全班共享（如"2026期中考试"）
-CREATE TABLE IF NOT EXISTS exams (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  name       TEXT NOT NULL,
-  exam_date  TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (name, exam_date)
 );
 
 -- 老师账号表：密码用 scrypt 加盐哈希，绝不存明文
